@@ -12,9 +12,12 @@ text and buttons and sends back the number of the chosen one.
 
 from __future__ import annotations
 
+import re
 import threading
 from datetime import datetime
 from zoneinfo import ZoneInfo
+
+from engine.screen import MAX_LINES, text_lines
 
 from .poczta import CLOSED, FROM, NEW, WAITING, Correspondence, attachments_text, parts, readable
 
@@ -58,24 +61,50 @@ def when(iso: str) -> str:
     return f"{datetime.fromisoformat(iso).astimezone(ZONE):%d.%m, %H:%M}"
 
 
+REMINDER = " To odpowiedź na Twoją wiadomość z {}: „{}”"
+REMINDER_SENTENCES, REMINDER_LINES = 2, 3  # longer: only the first sentence (cut to the lines)
+
+
+def reminder(original: dict) -> str:
+    """ "To odpowiedź na Twoją wiadomość z 23.11: „Przyjedziesz w sobotę?”" - what
+    the user wrote: whole when short, else the first sentence."""
+    text = " ".join(readable(original["tresc"]).split())
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    if len(sentences) > REMINDER_SENTENCES or text_lines(text) > REMINDER_LINES:
+        text = sentences[0]
+    if text_lines(text) > REMINDER_LINES:
+        words, text = text.split(), ""
+        for word in words:
+            if text_lines(f"{text} {word}...") > REMINDER_LINES:
+                break
+            text = f"{text} {word}".strip()
+        text += "..."
+    day = f"{datetime.fromisoformat(original['czas']).astimezone(ZONE):%d.%m}"
+    return REMINDER.format(day, text)
+
+
 def header(message: dict) -> str:
     if message["kierunek"] == FROM:
         machine = " To wiadomość automatyczna." if message.get("automat") else ""
-        return f"Pisze {message['osoba']}, {when(message['czas'])}. Temat: {message['temat']}.{machine}"
+        replied = reminder(message["odpowiedz_na"]) if message.get("odpowiedz_na") else ""
+        return f"Pisze {message['osoba']}, {when(message['czas'])}. Temat: {message['temat']}.{machine}{replied}"
     return f"Twoja wiadomość do: {message['osoba']}, {when(message['czas'])}. Temat: {message['temat']}."
 
 
 def pages(message: dict) -> list[str]:
     """The texts of all the screens of a message."""
     pieces = parts(readable(message["tresc"]))
-    count = len(pieces)
+    head = header(message)
+    if message.get("odpowiedz_na") and pieces[0] and text_lines(f"{head}\n\n{pieces[0]}") > MAX_LINES:
+        pieces = [""] + pieces  # with the reminder the first part does not fit: the header alone first
+    count = len([p for p in pieces if p])
     texts = []
     for i, piece in enumerate(pieces):
         text = piece
         if i == 0:
-            first = header(message) + (f" To dłuższa wiadomość, {count} części." if count > 1 else "")
+            first = head + (f" To dłuższa wiadomość, {count} części." if count > 1 else "")
             text = f"{first}\n\n{piece}" if piece else first
-        if i == count - 1 and message.get("zalaczniki"):
+        if i == len(pieces) - 1 and message.get("zalaczniki"):
             text += "\n\n" + attachments_text(message["zalaczniki"])
         texts.append(text)
     return texts
