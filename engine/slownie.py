@@ -58,22 +58,23 @@ _DATE = re.compile(r"(?<![\d.,])(?P<d>0?[1-9]|[12]\d|3[01])\."
 _Y = r"(?P<y>19\d\d|20\d\d)"
 # "r." or "roku" after a year: said as "roku" (a following "roku" would repeat it)
 _R = r"(?P<r>\s*(?:r\.|roku\b))?"
-_ISO = re.compile(r"(?<![\d.,:-])" + _Y + r"-(?P<m>0[1-9]|1[0-2])-(?P<d>0[1-9]|[12]\d|3[01])"
+_ISO = re.compile(r"(?<![\w.,:/@-])" + _Y + r"-(?P<m>0[1-9]|1[0-2])-(?P<d>0[1-9]|[12]\d|3[01])"
                   + r"(?![\d-])" + _R)
 _MONTH_FORMS = ("styczeń stycznia styczniu luty lutego lutym marzec marca marcu "
                 "kwiecień kwietnia kwietniu maj maja maju czerwiec czerwca czerwcu "
                 "lipiec lipca lipcu sierpień sierpnia sierpniu wrzesień września wrześniu "
                 "październik października październiku listopad listopada listopadzie "
                 "grudzień grudnia grudniu").split()
-_MONTH_YEAR = re.compile(r"(?:(?<![\d.,:])(?P<d>0?[1-9]|[12]\d|3[01])\s+(?=(?i:"
+_MONTH_YEAR = re.compile(r"(?:(?<![\w.,:/@])(?P<d>0?[1-9]|[12]\d|3[01])\s+(?=(?i:"
                          + "|".join(_MONTHS) + r")\b))?"
                          r"(?P<month>\b(?i:" + "|".join(_MONTH_FORMS) + r"))\s+"
                          + _Y + r"(?![\d.,:]\d|\d)" + _R)
 # "w 2026 roku", "o 1983 roku": the locative ("w dwa tysiące dwudziestym szóstym roku")
 _LOCATIVE = {"w", "we", "o", "po", "przy"}
-_YEAR_R = re.compile(r"(?:\b(?P<prep>[A-Za-ząćęłńóśźżĄĆĘŁŃÓŚŹŻ]+)\s+)?(?<![\d.,:-])"
+_YEAR_R = re.compile(r"(?:\b(?P<prep>[A-Za-ząćęłńóśźżĄĆĘŁŃÓŚŹŻ]+)\s+)?(?<![\w.,:/@-])"
                      + _Y + r"\s*(?P<r>r\.|roku\b)")
-_YEAR = re.compile(r"(?<![\d.,:-])" + _Y + r"(?![\d]|[.,:-]\d|\s*(?:rok|r\.))")
+# Not inside a word, an address or a path ("kowalski1985@wp.pl", "plik_2026.txt", "x.pl/2026/11")
+_YEAR = re.compile(r"(?<![\w.,:/@-])" + _Y + r"(?![\w/@]|[.,:-]\d|\s*(?:rok|r\.))")
 
 
 def cardinal(n: int) -> str:

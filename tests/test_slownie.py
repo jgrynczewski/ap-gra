@@ -57,7 +57,9 @@ class SpokenTest(unittest.TestCase):
     def test_other_numbers_stay(self):
         for text in ["wersja 2.6.0", "cena 3,50 zł", "1.5 kg", "Mecz 2:1", "Zakończenie 3 z 7.",
                      "32.11", "22.13", "24:00", "12:60", "tel. 601.123.456",
-                     "1850", "3050", "12026", "wersja 2026.11", "2026-13-01", "tel. 2026-123"]:
+                     "1850", "3050", "12026", "wersja 2026.11", "2026-13-01", "tel. 2026-123",
+                     "kowalski1985@wp.pl", "A2026", "plik_2026.txt", "x.pl/2026/11",
+                     "https://x.pl/2026/11/art", "x.pl/2026-11-23/art", "2026r_raport"]:
             self.assertEqual(spoken(text), text)
 
     def test_words(self):
