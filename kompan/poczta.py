@@ -336,6 +336,9 @@ class Correspondence:
                        "temat_maila": mail["temat_maila"], "tresc": mail["tresc"], "czas": _now(),
                        "zalaczniki": mail["zalaczniki"], "stan": NEW, "ogloszona": False, "w_rozmowie": False,
                        "czas_nadania": mail["czas"]}
+            if parent and parent["kierunek"] == TO:
+                # What the user wrote, to remind it before the reply (the screens are recorded now)
+                message["odpowiedz_na"] = {"czas": parent["czas"], "tresc": parent["tresc"]}
             self._store(message)
         self.log.write("mail_przyjety", id=message["id"], osoba=name, adres=mail["adres"], z_listy=known,
                        potwierdzony=mail["potwierdzony"], automat=mail["automat"], temat=message["temat"])

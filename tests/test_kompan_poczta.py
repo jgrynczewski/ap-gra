@@ -18,7 +18,7 @@ from kompan.poczta import (CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAI
                            attachments_text, html_text, parse, parts, sender_confirmed, strip_quotes, title_of)
 from kompan.rozmowa import CZYTANIE, PRZEKAZ, PYTANIE, SEND, YES  # noqa: E402
 from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
-                             POCZTA, REPLY, WRITE, pages)
+                             POCZTA, REPLY, WRITE, pages, reminder)
 from test_kompan import Mailbox, make, said, texts  # noqa: E402
 
 try:
@@ -178,6 +178,46 @@ class CorrespondenceTest(unittest.TestCase):
         self.assertEqual([m["kierunek"] for m in messages], [FROM, TO])  # the newest first
         # Replying is normal, nothing about it under the message
         self.assertTrue(mailbox.mails[0][2].endswith("mogą zdarzyć się nieścisłości.\n"), mailbox.mails[0][2])
+
+    def test_a_reply_reminds_what_the_user_wrote(self):
+        kompan, _, _ = setup()
+        mama = {"imie": "Mama", "email": "mama@example.com"}
+        ours = kompan.correspondence.sent(mama, "Sobota", "Przyjedziesz w sobotę? Upiekę ciasto.",
+                                          "<ours@kompan>", "Sobota")
+        ours = kompan.correspondence.update(ours["id"], czas="2026-11-23T10:00:00+00:00")
+        reply = kompan.correspondence.receive(mail(subject="Re: Sobota", body="Tak, będę o 12.",
+                                                   reply_to="<ours@kompan>"))
+        self.assertEqual(reply["odpowiedz_na"]["tresc"], "Przyjedziesz w sobotę? Upiekę ciasto.")
+        first = pages(reply)[0]
+        self.assertIn("Temat: Sobota. To odpowiedź na Twoją wiadomość z 23.11: "
+                      "„Przyjedziesz w sobotę? Upiekę ciasto.”\n\nTak, będę o 12.", first)
+        # A reply to a reply from the person: nothing to remind
+        again = kompan.correspondence.receive(mail(subject="Re: Sobota", body="I jeszcze coś.",
+                                                   reply_to=reply["message_id"]))
+        self.assertNotIn("odpowiedz_na", again)
+        self.assertNotIn("To odpowiedź", pages(again)[0])
+        # A mail that is not a reply: as before
+        self.assertNotIn("To odpowiedź", pages(kompan.correspondence.receive(mail(subject="Inne")))[0])
+
+    def test_a_long_message_is_reminded_by_its_first_sentence(self):
+        day = "2026-11-23T10:00:00+00:00"
+        self.assertEqual(reminder({"czas": day, "tresc": "Jedno. Dwa? Trzy!"}),
+                         " To odpowiedź na Twoją wiadomość z 23.11: „Jedno.”")
+        long = reminder({"czas": day, "tresc": "słowo " * 80})
+        self.assertTrue(long.endswith("...”"), long)
+        self.assertLessEqual(text_lines(long.split("„")[1]), 3)
+        self.assertIn("(link)", reminder({"czas": day, "tresc": "Zobacz https://example.com/x"}))
+
+    def test_the_reminder_does_not_push_the_reply_off_the_screen(self):
+        kompan, _, _ = setup()
+        mama = {"imie": "Mama", "email": "mama@example.com"}
+        kompan.correspondence.sent(mama, "Sobota", "Przyjedziesz? " + "Bardzo długie zdanie " * 12,
+                                   "<ours@kompan>", "Sobota")
+        reply = kompan.correspondence.receive(mail(subject="Re: Sobota", body="Odpowiedź " * 70,
+                                                   reply_to="<ours@kompan>"))
+        screens = pages(reply)
+        self.assertTrue(all(text_lines(s) <= 10 for s in screens), [text_lines(s) for s in screens])
+        self.assertIn("To odpowiedź na Twoją wiadomość", screens[0])
 
     def test_announcements_once_and_at_the_start(self):
         kompan, _, _ = setup()
