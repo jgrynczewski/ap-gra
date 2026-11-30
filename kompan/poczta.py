@@ -136,7 +136,8 @@ def strip_quotes(text: str) -> str:
         if any(p.match(stripped) for p in QUOTE_START) or (
                 stripped.startswith(("W dniu ", "On ")) and re.search(r"(napisał\S*|wrote)\s*:", joined)):
             break
-        if QUOTE_DATE.match(stripped) and (QUOTE_EMAIL.search(stripped) or QUOTE_WROTE.search(joined)):
+        if QUOTE_DATE.match(stripped) and (any(QUOTE_EMAIL.search(l) for l in lines[i:i + 2]) or
+                                           any(QUOTE_WROTE.search(l.strip()) for l in lines[i:i + 3])):
             break
         if HEADER_BLOCK.match(stripped) and any(HEADER_NEXT.match(l.strip()) for l in lines[i + 1:i + 4]):
             break

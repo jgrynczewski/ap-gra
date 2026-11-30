@@ -87,6 +87,10 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(strip_quotes("Tak!\n\nsob.,\xa028 lis 2026 o\xa023:08 Kompan <k@gmail.com> napisał(a):\n"
                                       "Jedziemy?"), "Tak!")
         self.assertEqual(strip_quotes("OK\n\nSat, 28 Nov 2026 at 23:08 Kompan <k@gmail.com> wrote:\n> x"), "OK")
+        # a long name wraps the address to the next line, the quote below has no ">"
+        self.assertEqual(strip_quotes("Spoko\n\nczw., 26 lis 2026, 23:37 Kompan\n<k@gmail.com> napisał:\nstare\n"
+                                      "jeszcze starsze"), "Spoko")
+        self.assertEqual(strip_quotes("Dobrze\n\npt., 4 gru 2026 Kompan napisała:\nOK"), "Dobrze")
         self.assertEqual(strip_quotes("W sob., 28 lis 2026 będę w domu."), "W sob., 28 lis 2026 będę w domu.")
         self.assertEqual(strip_quotes("sob., 28 lis 2026 będę w domu."), "sob., 28 lis 2026 będę w domu.")
         html = ('<div dir="ltr">Dobrze.</div><div class="gmail_quote gmail_quote_container">'
