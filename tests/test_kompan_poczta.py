@@ -78,6 +78,22 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(strip_quotes("Jasne\n\nOd: Kompan\nWysłano: niedziela\nTemat: x\n\ntreść"), "Jasne")
         self.assertEqual(strip_quotes("Odpowiedź\n> cytat\n> cytat"), "Odpowiedź")
 
+    def test_gmail_quote_without_w_dniu(self):
+        # Gmail's own formats: a weekday first, "napisał:" at the end or on the next line
+        self.assertEqual(strip_quotes("Dobrze.\n\nczw., 26 lis 2026, 23:37 użytkownik Kompan <k@gmail.com>\n"
+                                      "napisał:\n\n> Przyjdziesz?"), "Dobrze.")
+        self.assertEqual(strip_quotes("Tak!\n\nsob., 28 lis 2026 o 23:08 Kompan <k@gmail.com> napisał(a):\n"
+                                      "\n> Jedziemy?"), "Tak!")
+        self.assertEqual(strip_quotes("Tak!\n\nsob.,\xa028 lis 2026 o\xa023:08 Kompan <k@gmail.com> napisał(a):\n"
+                                      "Jedziemy?"), "Tak!")
+        self.assertEqual(strip_quotes("OK\n\nSat, 28 Nov 2026 at 23:08 Kompan <k@gmail.com> wrote:\n> x"), "OK")
+        self.assertEqual(strip_quotes("W sob., 28 lis 2026 będę w domu."), "W sob., 28 lis 2026 będę w domu.")
+        self.assertEqual(strip_quotes("sob., 28 lis 2026 będę w domu."), "sob., 28 lis 2026 będę w domu.")
+        html = ('<div dir="ltr">Dobrze.</div><div class="gmail_quote gmail_quote_container">'
+                '<div class="gmail_attr">sob., 28 lis 2026 Kompan napisał(a):</div>'
+                '<blockquote class="gmail_quote">stare</blockquote></div>')
+        self.assertEqual(strip_quotes(html_text(html)), "Dobrze.")
+
     def test_html_only(self):
         html = ('<html><head><style>p{}</style></head><body><p>Cześć!</p><p>Do jutra.<br>Mama</p>'
                 '<div class="gmail_quote">W dniu ... napisał: stare</div></body></html>')

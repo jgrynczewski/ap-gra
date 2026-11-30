@@ -62,6 +62,12 @@ QUOTE_START = [
                r"Wiadomość przekazana dalej)\s*-{2,}\s*$", re.I),
     re.compile(r"^_{10,}\s*$"),  # Outlook puts a line before "Od: ..."
 ]
+# Gmail without "W dniu": "czw., 26 lis 2026, 23:37 użytkownik X <x@gmail.com>" and
+# "napisał:" / "napisał(a):" at its end or on the next line
+QUOTE_DATE = re.compile(r"^(pon|wt|śr|czw|pt|sob|niedz|nd|mon|tue|wed|thu|fri|sat|sun)\.?,?\s+\d{1,2}\s+\S+\s+\d{4}\b",
+                        re.I)
+QUOTE_EMAIL = re.compile(r"<[^<>\s]+@[^<>\s]+>")
+QUOTE_WROTE = re.compile(r"(napisał\S*|napisała|pisze|wrote)\s*:\s*$", re.I)
 HEADER_BLOCK = re.compile(r"^(Od|From):\s")
 HEADER_NEXT = re.compile(r"^(Wysłano|Wysłane|Sent|Data|Date|Do|To|Temat|Subject):\s", re.I)
 SENT_FROM = re.compile(r"^(Wysłane z|Wysłano z|Sent from)\b.*$", re.I)
@@ -94,7 +100,7 @@ class _Text(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag in ("script", "style", "head"):
             self.skip += 1
-        if tag == "blockquote" or (tag == "div" and ("class", "gmail_quote") in attrs):
+        if tag == "blockquote" or (tag == "div" and "gmail_quote" in (dict(attrs).get("class") or "").split()):
             self.quote += 1  # quoted earlier messages
         if tag in self.BREAKS:
             self.parts.append("\n")
@@ -122,13 +128,15 @@ def html_text(html: str) -> str:
 def strip_quotes(text: str) -> str:
     """Only what the person wrote now: without the quoted earlier messages,
     the signature and "Sent from my phone"."""
-    lines = text.replace("\r\n", "\n").split("\n")
+    lines = text.replace("\r\n", "\n").replace("\xa0", " ").split("\n")
     kept = []
     for i, line in enumerate(lines):
         stripped = line.strip()
         joined = " ".join(l.strip() for l in lines[i:i + 3])  # "W dniu ..." may wrap
         if any(p.match(stripped) for p in QUOTE_START) or (
                 stripped.startswith(("W dniu ", "On ")) and re.search(r"(napisał\S*|wrote)\s*:", joined)):
+            break
+        if QUOTE_DATE.match(stripped) and (QUOTE_EMAIL.search(stripped) or QUOTE_WROTE.search(joined)):
             break
         if HEADER_BLOCK.match(stripped) and any(HEADER_NEXT.match(l.strip()) for l in lines[i + 1:i + 4]):
             break
