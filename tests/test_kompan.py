@@ -39,12 +39,13 @@ except ImportError:
 
 
 def said(text, *options, title="Mecz", notes=(), review=False, message=None, mail=False):
-    """message: (question, text, [names][, greeting]) - a proposal to pass something on."""
+    """message: (question, text, [names][, greeting[, subject]]) - a proposal to pass something on."""
     ask, body, names, *rest = message or ("", "", [])
+    greeting, subject = (list(rest) + ["", ""])[:2]
     return {"wypowiedz": text, "opcje": list(options), "tytul_rozmowy": title,
             "zapamietaj": [{"tekst": t, "skad": s} for t, s in notes], "pora_na_przeglad": review,
-            "pora_na_wiadomosc": mail, "przekaz": {"pytanie": ask, "powitanie": rest[0] if rest else "", "tresc": body,
-                                                     "dla": list(names)}}
+            "pora_na_wiadomosc": mail, "przekaz": {"pytanie": ask, "powitanie": greeting, "tresc": body,
+                                                     "temat": subject, "dla": list(names)}}
 
 
 A1 = said("Cześć. Oglądałeś wczoraj mecz?", "Tak, cały", "Tylko końcówkę", "Nie")
@@ -611,7 +612,7 @@ class MessagesTest(unittest.TestCase):
         conversation.answer(1)  # Wyślij
         self.assertEqual([m[0] for m in mailbox.mails], ["mama@example.com", "jurek@example.com"])
         to, subject, body = mailbox.mails[0]
-        self.assertEqual(subject, "Mecz")
+        self.assertEqual(subject, "Wiadomość od: Radek")  # no subject from the AI; never the conversation title
         self.assertTrue(body.startswith(LEKI[1] + "\n\nRadek\n\n\nTa wiadomość powstała z pomocą Kompana"), body)
         self.assertNotIn("\n-- \n", body)  # mail programs grey out what is under it
         self.assertEqual(mailbox.headers[0]["Od"], "Radek")  # the AI note says Kompan helped
@@ -627,6 +628,35 @@ class MessagesTest(unittest.TestCase):
                       client.calls[1]["messages"][-1]["content"][0]["text"])
         self.assertIn("wiadomosc_do_wysylki", kinds(conversation))
         self.assertIn("wysylka_wynik", kinds(conversation))
+
+    def test_the_subject_comes_from_the_message_not_the_conversation(self):
+        subject = ("Przekazać?", "Leki dostaję za późno.", ["Mama"], "Cześć Mamo,", "Leki za późno")
+        kompan, client, mailbox, conversation = self.flow(said("Dobrze.", "OK", "Dalej"), message=subject)
+        conversation.answer(1)  # Mama
+        conversation.answer(3)  # To wszystko
+        conversation.answer(1)  # Wyślij
+        self.assertEqual(mailbox.mails[0][1], "Leki za późno")  # the conversation is "Mecz"
+        [topic] = kompan.correspondence.topics("Mama")
+        self.assertEqual(topic["temat"], "Leki za późno")
+
+    def test_a_text_already_sent_is_not_proposed_again(self):
+        again = ("Przekazać jeszcze?", " Radek mówi, że leki  dostaje z dużym opóźnieniem. ", ["Jurek"])
+        fresh = ("Przekazać?", "Wieczorem oglądam mecz.", ["Jurek"])
+        kompan, client, mailbox, conversation = self.flow(
+            said("Coś jeszcze?", "Tak", "Nie", message=again),
+            said("Coś jeszcze?", "Tak", "Nie", message=fresh))
+        conversation.answer(1)  # Mama
+        conversation.answer(3)  # To wszystko
+        conversation.answer(1)  # Wyślij
+        conversation.answer(1)  # Dalej
+        conversation.answer(1)  # Tak - the AI repeats the sent text and has to make a new one
+        self.assertIn("ta wiadomość już wyszła", client.calls[-1]["messages"][-1]["content"][0]["text"])
+        self.assertTrue(conversation.view()["tekst"].startswith("Przekazać?"), conversation.view()["tekst"])
+        self.assertIn("odpowiedz_ai_odrzucona", kinds(conversation))
+        # Only what went from this conversation counts
+        repeated = said("A?", "Tak", "Nie", message=again)
+        self.assertEqual(problems(repeated, ["Jurek"], kompan.outbox.sent_proposals("inna")), [])
+        self.assertTrue(problems(repeated, ["Jurek"], kompan.outbox.sent_proposals(conversation.id)))
 
     def test_nobody(self):
         kompan, client, mailbox, conversation = self.flow(A2)

@@ -230,6 +230,17 @@ def automatic(mail) -> bool:
             or any(mail.get(h) is not None for h in ("X-Autoreply", "X-Autorespond", "List-Unsubscribe")))
 
 
+# The part before @ of addresses nobody reads (squashed: no "-", "_", ".", "+")
+NO_REPLY_NAMES = ("noreply", "donotreply", "mailerdaemon", "postmaster")
+
+
+def no_reply(address: str) -> bool:
+    """An address nobody reads (no-reply@..., googlealerts-noreply@...,
+    mailer-daemon@...): a reply would reach nobody, so none is offered."""
+    local = re.sub(r"[-_.+]", "", address.rpartition("@")[0].lower())
+    return any(name in local for name in NO_REPLY_NAMES)
+
+
 def parse(raw: bytes) -> dict:
     """The parts of a mail that matter here."""
     mail = email.message_from_bytes(raw, policy=email.policy.default)
@@ -257,7 +268,7 @@ def parse(raw: bytes) -> dict:
             "message_id": str(mail.get("Message-ID", "")).strip(),
             "odnosniki": re.findall(r"<[^>]+>", references), "czas": when, "tresc": text,
             "zalaczniki": attachments, "potwierdzony": sender_confirmed(mail, address),
-            "automat": automatic(mail)}
+            "automat": automatic(mail) or no_reply(address), "bez_odpowiedzi": no_reply(address)}
 
 
 def attachments_text(attachments: list[dict]) -> str:
@@ -340,6 +351,7 @@ class Correspondence:
             message = {"id": f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}-{token_hex(2)}", "kierunek": FROM,
                        "osoba": name, "email": mail["adres"], "message_id": mail["message_id"],
                        "z_listy": known, "potwierdzony": mail["potwierdzony"], "automat": mail["automat"],
+                       "bez_odpowiedzi": mail["bez_odpowiedzi"],
                        "temat_id": parent["temat_id"] if parent else mail["message_id"] or token_hex(8),
                        "temat": parent["temat"] if parent else title_of(mail["temat_maila"], mail["tresc"]),
                        "temat_maila": mail["temat_maila"], "tresc": mail["tresc"], "czas": _now(),
@@ -350,7 +362,8 @@ class Correspondence:
                 message["odpowiedz_na"] = {"czas": parent["czas"], "tresc": parent["tresc"]}
             self._store(message)
         self.log.write("mail_przyjety", id=message["id"], osoba=name, adres=mail["adres"], z_listy=known,
-                       potwierdzony=mail["potwierdzony"], automat=mail["automat"], temat=message["temat"])
+                       potwierdzony=mail["potwierdzony"], automat=mail["automat"],
+                       bez_odpowiedzi=mail["bez_odpowiedzi"], temat=message["temat"])
         return message
 
     def sent(self, person: dict, title: str, text: str, message_id: str, subject: str,

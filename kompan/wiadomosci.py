@@ -211,8 +211,9 @@ class Outbox:
             _write_json(self.dir / f"{message['id']}.json", message)
 
     def add(self, user: str, people: list[dict], text: str, conversation: str, title: str = "",
-            reply: dict | None = None) -> list[dict]:
-        """reply: {"temat_maila", "message_id", "odnosniki"} of the message answered."""
+            reply: dict | None = None, proposal: str = "") -> list[dict]:
+        """reply: {"temat_maila", "message_id", "odnosniki"} of the message answered;
+        proposal: the AI's text without the greeting (sent_proposals)."""
         added = []
         for n, person in enumerate(people):
             subject, body = mail_text(user, text, title, (reply or {}).get("temat_maila", ""))
@@ -224,7 +225,7 @@ class Outbox:
             message = {"id": f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}-{n}", "do": person["imie"],
                        "email": person["email"], "temat": subject, "tresc": body, "naglowki": headers,
                        "message_id": message_id, "stan": WAITING,
-                       "proby": 0, "blad": "", "zgloszono": "", "rozmowa": conversation,
+                       "proby": 0, "blad": "", "zgloszono": "", "rozmowa": conversation, "propozycja": proposal,
                        "utworzona": _now(), "wyslana": ""}
             self._store(message)
             added.append(message)
@@ -252,6 +253,10 @@ class Outbox:
 
     def waiting(self) -> list[dict]:
         return [m for m in self._all() if m["stan"] == WAITING]
+
+    def sent_proposals(self, conversation: str) -> list[str]:
+        """The AI's texts already sent (or queued) from this conversation."""
+        return [m["propozycja"] for m in self._all() if m["rozmowa"] == conversation and m.get("propozycja")]
 
     def get(self, ids: list[str]) -> list[dict]:
         found = {m["id"]: m for m in self._all()}

@@ -57,8 +57,9 @@ SCHEMA = {
             "pytanie": {"type": "string"},
             "powitanie": {"type": "string"},
             "tresc": {"type": "string"},
+            "temat": {"type": "string"},
             "dla": {"type": "array", "items": {"type": "string"}}},
-            "required": ["pytanie", "powitanie", "tresc", "dla"],
+            "required": ["pytanie", "powitanie", "tresc", "temat", "dla"],
             "additionalProperties": False},
     },
     "required": ["wypowiedz", "opcje", "tytul_rozmowy", "zapamietaj", "pora_na_przeglad", "pora_na_wiadomosc",
@@ -118,6 +119,9 @@ GOOD, WRONG, REST_GOOD = "Dobrze", "To nieprawda, usuń", "Reszta jest dobra"
 # Passing something on: screens made by the code, no AI
 # The message with its greeting must fit the screen with the recipients and "Wysłać?"
 MESSAGE_CHARS, GREETING_CHARS = 220, 40
+SUBJECT_CHARS = 60  # the prompt asks for 40
+ALREADY_SENT = ("pole przekaz.tresc: ta wiadomość już wyszła w tej rozmowie; "
+                "ułóż nową z tym, co ta osoba wybrała teraz")
 # When the people chosen are not the ones the AI greeted ("Cześć Mamo," to Mama and Jurek)
 COMMON_GREETING = "Dzień dobry,"
 ASK_LINES = 3
@@ -214,9 +218,14 @@ def stamp(now: datetime | None = None) -> str:
     return f"({DAYS[local.weekday()]} {local:%d.%m.%Y, %H:%M})"
 
 
-def problems(answer: dict, people: list[str] = ()) -> list[str]:
+def same_text(a: str, b: str) -> bool:
+    return " ".join(a.split()).lower() == " ".join(b.split()).lower()
+
+
+def problems(answer: dict, people: list[str] = (), sent: list[str] = ()) -> list[str]:
     """What breaks the rules in a (schema-valid) AI answer; [] = fine.
-    people - who messages can go to (with nobody, a proposal is ignored)."""
+    people - who messages can go to (with nobody, a proposal is ignored);
+    sent - the texts already sent from this conversation (not again)."""
     found = []
     text = answer["wypowiedz"].strip()
     if not text:
@@ -252,6 +261,10 @@ def problems(answer: dict, people: list[str] = ()) -> list[str]:
             found.append(f"pole przekaz.tresc: najwyżej {MESSAGE_CHARS} znaków")
         if len(proposal.get("powitanie", "").strip()) > GREETING_CHARS:
             found.append(f"pole przekaz.powitanie: najwyżej {GREETING_CHARS} znaków")
+        if len(proposal.get("temat", "").strip()) > SUBJECT_CHARS:
+            found.append("pole przekaz.temat: najwyżej 40 znaków")
+        if any(same_text(proposal["tresc"], text) for text in sent):
+            found.append(ALREADY_SENT)
         unknown = [name for name in proposal["dla"] if name not in people]
         if unknown:
             found.append(f"pole przekaz.dla: tylko osoby z listy, nie {', '.join(unknown)}")
@@ -599,7 +612,8 @@ class Conversation:
         for attempt in range(1, ATTEMPTS + 1):
             answer = self.kompan.ai.ask(self.log, "rozmowa", self.kompan.system(),
                                         self.kompan.with_notes(messages), SCHEMA)
-            found = problems(answer, self.kompan.message_people() + ([self.reply_to["osoba"]] if self.reply_to else []))
+            found = problems(answer, self.kompan.message_people() + ([self.reply_to["osoba"]] if self.reply_to else []),
+                             self.kompan.outbox.sent_proposals(self.id))
             if not found:
                 proposal = answer["przekaz"]
                 return {"wypowiedz": answer["wypowiedz"].strip(),
@@ -612,6 +626,7 @@ class Conversation:
                         "przekaz": {"pytanie": proposal["pytanie"].strip(),
                                     "powitanie": proposal.get("powitanie", "").strip(),
                                     "tresc": proposal["tresc"].strip(),
+                                    "temat": proposal.get("temat", "").strip(),
                                     "dla": [name.strip() for name in proposal["dla"]]}}
             self.log.write("odpowiedz_ai_odrzucona", proba=attempt, problemy=found)
             messages = messages + [
@@ -732,7 +747,7 @@ class Conversation:
         first = [name for name in dict.fromkeys(proposal["dla"]) if name in people]
         candidates = first + [name for name in people if name not in first]
         flow = {"etap": "kto", "pytanie": proposal["pytanie"], "tresc": proposal["tresc"],
-                "powitanie": proposal.get("powitanie", ""), "dla": first,
+                "powitanie": proposal.get("powitanie", ""), "temat": proposal.get("temat", ""), "dla": first,
                 "kandydaci": candidates, "odbiorcy": [], "strona": 0}
         again = [name for name in self.fix_for if name in people]
         if again:  # after Popraw - the same people, straight to the confirmation
@@ -818,7 +833,7 @@ class Conversation:
         if flow.get("odpowiedz") and self.reply_to:
             context = self.reply_to
             person = kompan.people.find(context["osoba"]) or {"imie": context["osoba"], "email": context["email"]}
-            queued = kompan.outbox.add(user, [person], letter, self.id, reply=context)
+            queued = kompan.outbox.add(user, [person], letter, self.id, reply=context, proposal=flow["tresc"])
             for message in queued:
                 kompan.correspondence.sent(person, context["temat"], letter, message["message_id"],
                                            message["temat"], {"temat_id": context["temat_id"],
@@ -829,10 +844,13 @@ class Conversation:
             return queued
         people = [kompan.people.find(name) for name in flow["odbiorcy"]]
         people = [person for person in people if person]
-        title = self.title()
-        queued = kompan.outbox.add(user, people, letter, self.id, title=title)
+        # The subject from the message itself (the AI's "temat"), not the title of
+        # the conversation - that one follows whatever is talked about now
+        title = flow.get("temat", "")
+        queued = kompan.outbox.add(user, people, letter, self.id, title=title, proposal=flow["tresc"])
         for person, message in zip(people, queued):
-            kompan.correspondence.sent(person, title, letter, message["message_id"], message["temat"])
+            kompan.correspondence.sent(person, title or message["temat"], letter, message["message_id"],
+                                       message["temat"])
         return queued
 
     def _send_state(self, flow: dict) -> tuple[list[str], list[str]]:
