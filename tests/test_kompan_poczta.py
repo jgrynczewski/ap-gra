@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from engine.screen import text_lines  # noqa: E402
 from kompan.poczta import (CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAITING, Checker, Inbox,  # noqa: E402
-                           attachments_text, html_text, parse, parts, sender_confirmed, strip_quotes, title_of)
+                           attachments_text, html_text, no_reply, parse, parts, sender_confirmed, strip_quotes,
+                           title_of)
 from kompan.rozmowa import CZYTANIE, PRZEKAZ, PYTANIE, SEND, YES  # noqa: E402
 from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
                              POCZTA, REPLY, WRITE, pages, reminder)
@@ -183,7 +184,7 @@ class CorrespondenceTest(unittest.TestCase):
 
     def test_a_reply_to_a_sent_message_joins_its_topic(self):
         kompan, _, mailbox = setup(said("Coś jeszcze?", "Tak", "Nie", title="Leki",
-                                        message=("Przekazać?", "Radek dostaje leki za późno.", ["Mama"])))
+                                        message=("Przekazać?", "Radek dostaje leki za późno.", ["Mama"], "", "Leki")))
         conversation = kompan.new()
         conversation.answer(1)  # Mama
         conversation.answer(3)  # To wszystko
@@ -378,7 +379,39 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(self.check(gmail), [b"pierwszy"])
 
 
+    def test_no_reply_addresses(self):
+        for address in ("no-reply@accounts.google.com", "googlealerts-noreply@google.com",
+                        "Do_Not_Reply@bank.pl", "donotreply@example.com", "MAILER-DAEMON@googlemail.com",
+                        "postmaster@wp.pl", "no.reply@example.com"):
+            self.assertTrue(no_reply(address), address)
+        for address in ("mama@example.com", "noemi@example.com", "reply@example.com", ""):
+            self.assertFalse(no_reply(address), address)
+        kompan, _, _ = setup()
+        alert = kompan.correspondence.receive(mail(sender="no-reply@accounts.google.com", name="Google",
+                                                   subject="Alert bezpieczeństwa", auth=""))
+        self.assertEqual((alert["automat"], alert["bez_odpowiedzi"]), (True, True))
+        self.assertIn("Temat: Alert bezpieczeństwa. To wiadomość automatyczna, nie da się na nią odpowiedzieć.",
+                      pages(alert)[0])
+        # A newsletter from a normal address: marked, but a reply is possible
+        news = kompan.correspondence.receive(mail(sender="sklep@example.com", name="Sklep", subject="Promocja",
+                                                  headers={"List-Unsubscribe": "<mailto:x@example.com>"}))
+        self.assertEqual((news["automat"], news["bez_odpowiedzi"]), (True, False))
+        self.assertNotIn("nie da się", pages(news)[0])
+
+
 class MailboxTest(unittest.TestCase):
+    def test_no_reply_without_odpowiedz(self):
+        kompan, _, _ = setup()
+        kompan.correspondence.receive(mail(sender="googlealerts-noreply@google.com", name="Google Alerts",
+                                           subject="Alert", auth=""))
+        box = kompan.mailbox
+        view = box.start("nowe")
+        self.assertIn("nie da się na nią odpowiedzieć", view["tekst"])
+        self.assertEqual(view["opcje"], [AGAIN, LATER, NO_REPLY])
+        view = box.start("lista")
+        view = box.answer(1)  # Google Alerts - one topic, straight to it
+        self.assertEqual(view["opcje"], [AGAIN, ENOUGH])
+
     def test_new_ones_one_after_another(self):
         kompan, _, _ = setup()
         kompan.correspondence.receive(mail())

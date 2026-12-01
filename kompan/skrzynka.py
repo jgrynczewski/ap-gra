@@ -33,6 +33,8 @@ NOTHING = "Nie masz jeszcze żadnych wiadomości."
 ALL_READ = "To wszystkie nowe wiadomości."
 CLOSED_TEXT = "Dobrze. Gdyby jednak trzeba było odpowiedzieć, znajdziesz ją w Wiadomościach, u: {}."
 NEW_MARK = " (nowa)"
+MACHINE = " To wiadomość automatyczna."
+MACHINE_NO_REPLY = " To wiadomość automatyczna, nie da się na nią odpowiedzieć."
 MAIL_BUTTON = "Wiadomości"
 READ = "Przeczytaj"
 MAX_OPTIONS = 4
@@ -85,7 +87,7 @@ def reminder(original: dict) -> str:
 
 def header(message: dict) -> str:
     if message["kierunek"] == FROM:
-        machine = " To wiadomość automatyczna." if message.get("automat") else ""
+        machine = MACHINE_NO_REPLY if message.get("bez_odpowiedzi") else MACHINE if message.get("automat") else ""
         replied = reminder(message["odpowiedz_na"]) if message.get("odpowiedz_na") else ""
         return f"Pisze {message['osoba']}, {when(message['czas'])}. Temat: {message['temat']}.{machine}{replied}"
     return f"Twoja wiadomość do: {message['osoba']}, {when(message['czas'])}. Temat: {message['temat']}."
@@ -136,9 +138,11 @@ class Reader:
         text = texts[self.part]
         if self.part < len(texts) - 1:
             return text, [NEXT]
+        # From an address nobody reads (no-reply): no Odpowiedz - it would reach nobody
+        can_reply = not self.message.get("bez_odpowiedzi")
         if self.mode == "nowa":
-            return text, [REPLY, AGAIN, LATER, NO_REPLY]
-        return text, ([EARLIER] if self.earlier else []) + [WRITE, AGAIN, ENOUGH]
+            return text, ([REPLY] if can_reply else []) + [AGAIN, LATER, NO_REPLY]
+        return text, ([EARLIER] if self.earlier else []) + ([WRITE] if can_reply else []) + [AGAIN, ENOUGH]
 
     def choose(self, chosen: str) -> str | None:
         """Handles Dalej and Przeczytaj jeszcze raz; other choices are returned
