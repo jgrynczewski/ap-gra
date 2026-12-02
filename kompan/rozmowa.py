@@ -154,6 +154,11 @@ WRITE_OPENING = ("Ta osoba chce napisać dalej do: {osoba}, w temacie: {temat}. 
 # Greeting at the start of a topic; when the thread goes on - none
 GREET = "\n(Ta osoba jeszcze nie pisała w tym temacie: odpowiedź zaczyna się od powitania.)"
 NO_GREETING = "\n(Ta osoba już pisała w tym temacie: bez powitania, pole powitanie puste.)"
+# Facts about a received message the model cannot know for sure (see "Wiadomości od ludzi")
+NOT_ON_LIST = "\n(Nadawca spoza listy osób.)"
+NOT_CONFIRMED = "\n(Nadawca niepotwierdzony.)"
+HAS_LINK = "\n(W treści jest link.)"
+LINK = re.compile(r"https?://|\bwww\.", re.IGNORECASE)
 
 RETURN_LABEL = "Wróć do rozmowy: "
 # Fixed texts of the boards in AP, read in the narrator's voice
@@ -273,6 +278,20 @@ def problems(answer: dict, people: list[str] = (), sent: list[str] = ()) -> list
 
 def message_text(names: list[str], text: str) -> str:
     return f"{FOR}{', '.join(names)}\n\n{text}\n\n{SEND_ASK}"
+
+
+def sender_notes(message: dict) -> str:
+    """Notes for the model under a received message: a sender from outside the
+    list, an unconfirmed sender, a link in the text. Older messages without
+    the fields get no notes."""
+    notes = ""
+    if not message.get("z_listy", True):
+        notes += NOT_ON_LIST
+    if not message.get("potwierdzony", True):
+        notes += NOT_CONFIRMED
+    if LINK.search(message.get("tresc", "")):
+        notes += HAS_LINK
+    return notes
 
 
 def review_text(texts: list[str]) -> str:
@@ -439,8 +458,10 @@ class Kompan:
                 "napisal": any(m["kierunek"] == TO for m in topic)}
 
     def reply_opening(self, message: dict, context: dict) -> str:
-        template = REPLY_OPENING if message["kierunek"] == FROM else WRITE_OPENING
-        return template.format(**message) + (NO_GREETING if context["napisal"] else GREET)
+        if message["kierunek"] != FROM:
+            return WRITE_OPENING.format(**message) + (NO_GREETING if context["napisal"] else GREET)
+        return (REPLY_OPENING.format(**message) + (NO_GREETING if context["napisal"] else GREET)
+                + sender_notes(message))
 
     def reply(self, message: dict) -> Conversation:
         """ODPOWIEDZ / ODPISZ Z KOMPANEM in WIADOMOŚCI: a new conversation about the message."""
@@ -736,7 +757,7 @@ class Conversation:
     def _proposal(self, proposal: dict) -> dict | None:
         """The AI's proposal as a flow to show, or None."""
         people = self.kompan.message_people()
-        if self.reply_to and proposal["tresc"] and self.kompan.messages_on:
+        if self.reply_to and proposal["tresc"] and self.kompan.messages_on and not self._asks_someone_else(proposal):
             # An answer in a topic: straight to the confirmation, to its person
             name = self.reply_to["osoba"]
             return {"etap": "potwierdz", "pytanie": proposal["pytanie"], "tresc": proposal["tresc"],
@@ -753,6 +774,15 @@ class Conversation:
         if again:  # after Popraw - the same people, straight to the confirmation
             flow.update(etap="potwierdz", odbiorcy=again)
         return flow
+
+    def _asks_someone_else(self, proposal: dict) -> bool:
+        """During a reply: a message to other people from the list, not to the
+        sender ("Najpierw zapytam kogoś bliskiego") - a usual message, the
+        reply stays possible."""
+        sender = self.reply_to["osoba"]
+        people = self.kompan.message_people()
+        return sender not in proposal["dla"] and any(
+            name in people and name != sender for name in [*proposal["dla"], *self.fix_for])
 
     @staticmethod
     def _letter(flow: dict, between: str = "\n\n") -> str:
@@ -804,7 +834,8 @@ class Conversation:
             self._save()
             return ""
         if chosen in (DONT_SEND, NOBODY):
-            self.reply_to = None
+            if flow.get("odpowiedz"):
+                self.reply_to = None
             return self._message_end(NOT_SENT, "nie")
         if chosen == FIX:
             self.fix_for = flow["odbiorcy"]
