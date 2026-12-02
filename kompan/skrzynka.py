@@ -63,6 +63,26 @@ def when(iso: str) -> str:
     return f"{datetime.fromisoformat(iso).astimezone(ZONE):%d.%m, %H:%M}"
 
 
+ALSO_GOT = " Dostali też: {}."
+OTHERS_SHOWN = 3  # more: the first names and "i N inne osoby"
+
+
+def people_count(count: int) -> str:
+    """1 inna osoba, 3 inne osoby, 5 innych osób."""
+    if count == 1:
+        return "1 inna osoba"
+    if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
+        return f"{count} inne osoby"
+    return f"{count} innych osób"
+
+
+def names_short(names: list[str], shown: int = OTHERS_SHOWN) -> str:
+    """ "Piotr, Ania" or, with many, "Piotr, Ania i 3 inne osoby"."""
+    if len(names) <= shown:
+        return ", ".join(names)
+    return f"{', '.join(names[:shown - 1])} i {people_count(len(names) - shown + 1)}"
+
+
 REMINDER = " To odpowiedź na Twoją wiadomość z {}: „{}”"
 REMINDER_SENTENCES, REMINDER_LINES = 2, 3  # longer: only the first sentence (cut to the lines)
 
@@ -89,16 +109,21 @@ def header(message: dict) -> str:
     if message["kierunek"] == FROM:
         machine = MACHINE_NO_REPLY if message.get("bez_odpowiedzi") else MACHINE if message.get("automat") else ""
         replied = reminder(message["odpowiedz_na"]) if message.get("odpowiedz_na") else ""
-        return f"Pisze {message['osoba']}, {when(message['czas'])}. Temat: {message['temat']}.{machine}{replied}"
-    return f"Twoja wiadomość do: {message['osoba']}, {when(message['czas'])}. Temat: {message['temat']}."
+        others = ALSO_GOT.format(names_short([o["imie"] for o in message["inni"]])) if message.get("inni") else ""
+        return (f"Pisze {message['osoba']}, {when(message['czas'])}. Temat: {message['temat']}."
+                f"{others}{machine}{replied}")
+    names = names_short([message["osoba"], *[o["imie"] for o in message.get("inni", [])]])
+    return f"Twoja wiadomość do: {names}, {when(message['czas'])}. Temat: {message['temat']}."
 
 
 def pages(message: dict) -> list[str]:
     """The texts of all the screens of a message."""
     pieces = parts(readable(message["tresc"]))
     head = header(message)
-    if message.get("odpowiedz_na") and pieces[0] and text_lines(f"{head}\n\n{pieces[0]}") > MAX_LINES:
-        pieces = [""] + pieces  # with the reminder the first part does not fit: the header alone first
+    if pieces[0] and text_lines(f"{head}\n\n{pieces[0]}") > MAX_LINES and \
+            (message.get("odpowiedz_na") or message.get("inni")):
+        # with the reminder or the others the first part does not fit: the header alone first
+        pieces = [""] + pieces
     count = len([p for p in pieces if p])
     texts = []
     for i, piece in enumerate(pieces):

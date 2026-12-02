@@ -517,6 +517,8 @@ class MemoryTest(unittest.TestCase):
 class Mailbox:
     """A fake Gmail: remembers the mails; can be switched off (no internet)."""
 
+    user = "kompan@gmail.com"  # Kompan's address (Gmail.user)
+
     def __init__(self):
         self.mails = []
         self.headers = []

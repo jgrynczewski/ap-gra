@@ -32,7 +32,7 @@ import json
 import re
 import threading
 from datetime import datetime, timezone
-from email.utils import make_msgid, parseaddr, parsedate_to_datetime
+from email.utils import getaddresses, make_msgid, parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from secrets import token_hex
@@ -260,6 +260,12 @@ def parse(raw: bytes) -> dict:
             html = part.get_content()
     text = strip_quotes(body) if body is not None else strip_quotes(html_text(html or ""))
     references = " ".join(str(mail.get(h, "")) for h in ("In-Reply-To", "References"))
+    # Who else got it (To, Cc) - without the sender; Kompan's own address goes in receive()
+    others, seen = [], {address.lower()}
+    for other_name, other in getaddresses([str(v) for h in ("To", "Cc") for v in mail.get_all(h, [])]):
+        if "@" in other and other.lower() not in seen:
+            seen.add(other.lower())
+            others.append({"nazwa": other_name, "adres": other.lower()})
     try:
         when = parsedate_to_datetime(str(mail["Date"])).astimezone(timezone.utc).isoformat(timespec="seconds")
     except (TypeError, ValueError):
@@ -267,7 +273,7 @@ def parse(raw: bytes) -> dict:
     return {"adres": address.lower(), "nazwa": name, "temat_maila": str(mail.get("Subject", "")),
             "message_id": str(mail.get("Message-ID", "")).strip(),
             "odnosniki": re.findall(r"<[^>]+>", references), "czas": when, "tresc": text,
-            "zalaczniki": attachments, "potwierdzony": sender_confirmed(mail, address),
+            "zalaczniki": attachments, "potwierdzony": sender_confirmed(mail, address), "inni": others,
             "automat": automatic(mail) or no_reply(address), "bez_odpowiedzi": no_reply(address)}
 
 
@@ -287,7 +293,8 @@ def attachments_text(attachments: list[dict]) -> str:
 # --- the store -------------------------------------------------------------
 
 class Correspondence:
-    def __init__(self, data: Path, people, log: Log):
+    def __init__(self, data: Path, people, log: Log, own: str = ""):
+        self.own = own.lower()  # Kompan's address - not among the others who got a mail
         self.dir = data / "poczta"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.people = people  # wiadomosci.People
@@ -329,15 +336,31 @@ class Correspondence:
         person = self.people.by_address(mail["adres"])
         if person and mail["potwierdzony"]:
             return person["imie"], True
-        name = mail["nazwa"].strip().strip('"').strip()
+        return self._outside_name(mail["nazwa"], mail["adres"]), False
+
+    def _outside_name(self, name: str, address: str) -> str:
+        """The name of someone not (surely) from the list: from the mail header."""
+        name = name.strip().strip('"').strip()
         if not name or "@" in name:
             # No name (or the address as the name): the narrator would spell the
             # whole address - only the domain, so it is still known where from
-            domain = mail["adres"].rpartition("@")[2].lower()
-            return UNNAMED.format(domain) if domain else UNNAMED_BARE, False
+            domain = address.rpartition("@")[2].lower()
+            return UNNAMED.format(domain) if domain else UNNAMED_BARE
         if name.lower() in {n.lower() for n in self.people.all_names()}:
-            name = f"{name} ({mail['adres']})"
-        return name, False
+            name = f"{name} ({address})"
+        return name
+
+    def others(self, mail: dict) -> list[dict]:
+        """[{"imie", "email"}] - who else got the mail: the name from the list,
+        else from the header. Only for this mail; the list stays as it is."""
+        found = []
+        for other in mail.get("inni", []):
+            if other["adres"] == self.own:
+                continue
+            person = self.people.by_address(other["adres"])
+            found.append({"imie": person["imie"] if person else self._outside_name(other["nazwa"], other["adres"]),
+                          "email": other["adres"]})
+        return found
 
     def receive(self, raw: bytes) -> dict | None:
         """A mail from the inbox - every one is taken; None only when it is
@@ -351,7 +374,7 @@ class Correspondence:
             message = {"id": f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}-{token_hex(2)}", "kierunek": FROM,
                        "osoba": name, "email": mail["adres"], "message_id": mail["message_id"],
                        "z_listy": known, "potwierdzony": mail["potwierdzony"], "automat": mail["automat"],
-                       "bez_odpowiedzi": mail["bez_odpowiedzi"],
+                       "bez_odpowiedzi": mail["bez_odpowiedzi"], "inni": self.others(mail),
                        "temat_id": parent["temat_id"] if parent else mail["message_id"] or token_hex(8),
                        "temat": parent["temat"] if parent else title_of(mail["temat_maila"], mail["tresc"]),
                        "temat_maila": mail["temat_maila"], "tresc": mail["tresc"], "czas": _now(),
@@ -367,13 +390,16 @@ class Correspondence:
         return message
 
     def sent(self, person: dict, title: str, text: str, message_id: str, subject: str,
-             topic: dict | None = None) -> dict:
-        """What Radek sent (stage 4), so the topic shows it ("Twoja wiadomość do: ...")."""
+             topic: dict | None = None, others: list[dict] = ()) -> dict:
+        """What the user sent (stage 4), so the topic shows it ("Twoja wiadomość do: ...");
+        others: who got it too (a reply to everybody)."""
         message = {"id": f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}-{token_hex(2)}", "kierunek": TO,
                    "osoba": person["imie"], "email": person["email"], "message_id": message_id,
                    "temat_id": topic["temat_id"] if topic else message_id, "temat_maila": subject,
                    "temat": topic["temat"] if topic else title, "tresc": text, "czas": _now(),
                    "zalaczniki": [], "stan": CLOSED, "ogloszona": True, "w_rozmowie": True}
+        if others:
+            message["inni"] = list(others)
         self._store(message)
         return message
 

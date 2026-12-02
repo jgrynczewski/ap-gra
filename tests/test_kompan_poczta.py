@@ -19,7 +19,7 @@ from kompan.poczta import (CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAI
                            title_of)
 from kompan.rozmowa import CZYTANIE, PRZEKAZ, PYTANIE, SEND, YES  # noqa: E402
 from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
-                             POCZTA, REPLY, WRITE, pages, reminder)
+                             POCZTA, REPLY, WRITE, names_short, pages, reminder)
 from test_kompan import Mailbox, make, said, texts  # noqa: E402
 
 try:
@@ -594,6 +594,76 @@ class ReplyTest(unittest.TestCase):
         self.assertIn("(Wiadomość od: Mama odłożona na później.)", last)
         self.assertNotIn("Przyszła wiadomość", last)  # told once
         self.assertEqual(kompan.correspondence.waiting()[0]["stan"], WAITING)
+
+
+CC = {"Cc": "Jurek K <jurek@example.com>, Piotr Nowak <piotr@example.org>, kompan@gmail.com, mama@example.com"}
+
+
+class EverybodyTest(unittest.TestCase):
+    """A mail to more people: who else got it, and a reply to only the sender or to everybody."""
+
+    def test_who_else_got_the_mail(self):
+        kompan, _, _ = setup()
+        message = kompan.correspondence.receive(mail(headers=CC))
+        # From the list by the address, else the name from the header; never Kompan or the sender
+        self.assertEqual(message["inni"], [{"imie": "Jurek", "email": "jurek@example.com"},
+                                           {"imie": "Piotr Nowak", "email": "piotr@example.org"}])
+        self.assertIn("Temat: Obiad. Dostali też: Jurek, Piotr Nowak.", pages(message)[0])
+        self.assertEqual(kompan.people.names(), ["Mama", "Jurek", "Sąsiad"])  # the list stays as it is
+
+    def test_many_names_are_shortened(self):
+        self.assertEqual(names_short(["A", "B", "C"]), "A, B, C")
+        self.assertEqual(names_short(["A", "B", "C", "D"]), "A, B i 2 inne osoby")
+        self.assertEqual(names_short(["A", "B", "C", "D", "E", "F", "G"]), "A, B i 5 innych osób")
+
+    def reply(self, *answers):
+        kompan, client, mailbox = setup(*answers)
+        message = kompan.correspondence.receive(mail(headers=CC))
+        conversation = kompan.reply(message)
+        return kompan, client, mailbox, conversation, message
+
+    def test_reply_to_everybody(self):
+        answer = ("Odpisać?", "Przyjdę w niedzielę.", ["Mama"], "Cześć Mamo,")
+        kompan, client, mailbox, conversation, message = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
+        self.assertIn("(Wiadomość dostali też: Jurek, Piotr Nowak.)", client.calls[0]["messages"][0]["content"][0]["text"])
+        view = conversation.view()
+        self.assertEqual(view["tekst"], "Komu odpowiedzieć?")
+        self.assertEqual(texts(view["opcje"]), ["Tylko: Mama", "Wszyscy: Mama, Jurek, Piotr Nowak", "Nikomu"])
+        conversation.answer(2)  # Wszyscy
+        view = conversation.view()
+        self.assertTrue(view["tekst"].startswith("Do: Mama, Jurek, Piotr Nowak.\n\nDzień dobry,"), view["tekst"])
+        conversation.answer(1)  # Wyślij
+        self.assertEqual(len(mailbox.mails), 1)  # one mail, one thread for all
+        self.assertEqual(mailbox.mails[0][:2], ("mama@example.com", "Re: Obiad"))
+        self.assertEqual(mailbox.headers[0]["Cc"], "jurek@example.com, piotr@example.org")
+        self.assertEqual(mailbox.headers[0]["In-Reply-To"], message["message_id"])
+        sent = kompan.correspondence.topic(message["temat_id"])[0]
+        self.assertTrue(pages(sent)[0].startswith("Twoja wiadomość do: Mama, Jurek, Piotr Nowak,"))
+        self.assertIn("Wiadomość wysłana do: Mama, Jurek, Piotr Nowak.", conversation.view()["tekst"])
+
+    def test_reply_only_to_the_sender(self):
+        answer = ("Odpisać?", "Przyjdę.", ["Mama"], "Cześć Mamo,")
+        _, _, mailbox, conversation, _ = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
+        conversation.answer(1)  # Tylko: Mama
+        view = conversation.view()
+        self.assertTrue(view["tekst"].startswith("Do: Mama.\n\nCześć Mamo,"), view["tekst"])
+        conversation.answer(1)  # Wyślij
+        self.assertEqual(mailbox.mails[0][0], "mama@example.com")
+        self.assertNotIn("Cc", mailbox.headers[0])
+
+    def test_the_ai_writing_to_everybody_puts_it_first(self):
+        answer = ("Odpisać?", "Przyjdę.", ["Mama", "Jurek", "Piotr Nowak"], "Cześć wszystkim,")
+        _, client, _, conversation, _ = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
+        self.assertEqual(len(client.calls), 1)  # names of the others are fine for the AI
+        self.assertEqual(texts(conversation.view()["opcje"])[0], "Wszyscy: Mama, Jurek, Piotr Nowak")
+        conversation.answer(1)
+        self.assertTrue(conversation.view()["tekst"].startswith("Do: Mama, Jurek, Piotr Nowak.\n\nCześć wszystkim,"))
+
+    def test_nobody(self):
+        answer = ("Odpisać?", "Przyjdę.", ["Mama"])
+        _, _, mailbox, conversation, _ = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
+        conversation.answer(3)  # Nikomu
+        self.assertEqual(mailbox.mails, [])
 
 
 @unittest.skipIf(TestClient is None, "no fastapi")
