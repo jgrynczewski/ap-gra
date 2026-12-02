@@ -175,7 +175,7 @@ kompan_client.py   <-- stan ---         rozmowa, pamięć, wiadomości, poczta, 
 - Nowa usługa w `docker-compose.yml`, z tego samego obrazu co kreator. Korzysta ze wspólnego kodu: wywołanie AI (`kreator/ai.py`), log (`engine/log.py`), narrator (`tools/nagraj.py`)
 - Osobny katalog `dane-kompan/`, niewidoczny dla kreatora, rysownika i serwera gry. Poza repozytorium
 - Osobny klucz API `ap-kompan` w `.env.kompan`, żeby koszt był widoczny osobno
-- AP nie czeka na AI: stan „mysli”, „Myślę...”, pytanie o stan co sekundę, jak w kreatorze. WRÓĆ nie pyta AI
+- AP nie czeka na AI: stan „mysli”, „Myślę...”, pytanie o stan co sekundę, jak w kreatorze. WRÓĆ nie pyta AI. To, co AI dostaje razem z wyborem (co się stało z wiadomością, nowa poczta), po WRÓĆ wraca i idzie z następnym wyborem - wcześniej ginęło (2026-12-02, ablelab-plany#17)
 - AI nie ma narzędzi ani dostępu do plików. Zwraca odpowiedź według schematu JSON: wypowiedź, opcje, tytuł wątku, nowe wpisy do notatek, propozycję przekazania. Kod sprawdza limity i wykonuje resztę
 - Inaczej niż w kreatorze rozmowy przeżywają restart usługi, bo WRÓĆ DO ROZMOWY ma działać także następnego dnia
 

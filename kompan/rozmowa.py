@@ -719,9 +719,12 @@ class Conversation:
 
     def _tell(self, message: str) -> None:
         """The user's choice (with what the AI should know) goes to the AI."""
-        message += self.info + self.kompan.outbox.news() + self._mail_news() + self._budget()
+        # What happened meanwhile is kept apart too: WRÓĆ puts it back for the next choice
+        # (news() and _mail_news() mark it as told already)
+        extra = self.info + self.kompan.outbox.news() + self._mail_news()
         self.info = ""
-        self.steps[-1]["wybor"] = f"{stamp()} {message}"
+        self.steps[-1]["wybor"] = f"{stamp()} {message}{extra}{self._budget()}"
+        self.steps[-1]["dodatek"] = extra
         self._ask()
 
     def _budget(self) -> str:
@@ -996,6 +999,8 @@ class Conversation:
             self._generation += 1
             if self.status == PYTANIE:
                 self.steps.pop()
+            # The AI has not answered this choice (or will hear it again): what it was told with it goes back
+            self.info = self.steps[-1].pop("dodatek", "") + self.info
             self.steps[-1]["wybor"] = None
             self.status = PYTANIE
             self.log.write("wroc", tekst=self._text(), opcje=self._options())
