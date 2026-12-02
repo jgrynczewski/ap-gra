@@ -178,7 +178,7 @@ class CorrespondenceTest(unittest.TestCase):
         kompan.mailbox.answer(1)  # Odpowiedz
         conversation = kompan.get(kompan.mailbox.view()["rozmowa"])
         conversation.answer(1)
-        self.assertTrue(conversation.view()["tekst"].startswith("Wiadomość dla: Jan Kowalski"))
+        self.assertTrue(conversation.view()["tekst"].startswith("Do: Jan Kowalski.\n"))
         conversation.answer(1)  # Wyślij
         self.assertEqual(mailbox.mails[0][:2], ("jan@example.com", "Re: Koncert"))
 
@@ -497,7 +497,7 @@ class ReplyTest(unittest.TestCase):
         conversation.answer(1)
         view = conversation.view()
         self.assertEqual(view["status"], PRZEKAZ)
-        self.assertTrue(view["tekst"].startswith("Wiadomość dla: Mama"))  # no choosing people
+        self.assertTrue(view["tekst"].startswith("Do: Mama.\n"))  # no choosing people
         conversation.answer(1)  # Wyślij
         to, subject, body = mailbox.mails[0]
         self.assertEqual((to, subject), ("mama@example.com", "Re: Obiad"))
@@ -507,6 +507,46 @@ class ReplyTest(unittest.TestCase):
         topic = kompan.correspondence.topic(message["temat_id"])
         self.assertEqual([m["kierunek"] for m in topic], [TO, FROM])
         self.assertTrue(topic[0]["tresc"].startswith("Cześć Mamo,"))  # Radek sees what went
+
+    def test_a_letter_to_someone_else_goes_to_that_person(self):
+        # Jurek asks to write to Mama: the letter goes to Mama as a new message, not to Jurek
+        answer = ("Wysłać mamie?", "Podasz mi adres cioci?", ["Mama"], "Cześć Mamo,", "Adres cioci")
+        kompan, _, mailbox = setup(said("Co odpowiesz?", "Napiszę do mamy", "Nic"),
+                                   said("Dobrze.", "OK", "Dalej", message=answer))
+        kompan.correspondence.receive(mail(sender="jurek@example.com", subject="Słowa dla cioci",
+                                           body="Napisz do mamy o adres cioci."))
+        kompan.mailbox.start("nowe")
+        kompan.mailbox.answer(1)  # Odpowiedz
+        conversation = kompan.get(kompan.mailbox.view()["rozmowa"])
+        conversation.answer(1)
+        view = conversation.view()
+        self.assertEqual((view["status"], view["tekst"]), (PRZEKAZ, "Wysłać mamie?"))
+        self.assertEqual(texts(view["opcje"])[0], "Mama")  # the usual choice, Mama first
+        conversation.answer(1)  # Mama
+        options = texts(conversation.view()["opcje"])
+        conversation.answer(options.index("To wszystko") + 1)
+        view = conversation.view()
+        self.assertTrue(view["tekst"].startswith("Do: Mama.\n\nCześć Mamo,"), view["tekst"])
+        conversation.answer(texts(view["opcje"]).index(SEND) + 1)
+        self.assertEqual([m[:2] for m in mailbox.mails], [("mama@example.com", "Adres cioci")])
+        self.assertNotIn("In-Reply-To", mailbox.headers[0])
+        sent = [e for e in conversation.log.entries() if e["rodzaj"] == "wiadomosc_do_wysylki"][0]
+        self.assertEqual((sent["odpowiedz"], sent["dla_modelu"]), (False, ["Mama"]))
+        self.assertIsNotNone(conversation.reply_to)  # Jurek can still get an answer
+
+    def test_a_letter_to_the_sender_stays_a_reply(self):
+        for names in (["Jurek"], []):
+            answer = ("Odpisać tak?", "Zapytam mamę.", names, "Cześć Jurku,")
+            kompan, _, mailbox = setup(said("Co odpowiesz?", "Zapytam", "Nic"),
+                                       said("Dobrze.", "OK", "Dalej", message=answer))
+            kompan.correspondence.receive(mail(sender="jurek@example.com", subject="Ciocia"))
+            kompan.mailbox.start("nowe")
+            kompan.mailbox.answer(1)  # Odpowiedz
+            conversation = kompan.get(kompan.mailbox.view()["rozmowa"])
+            conversation.answer(1)
+            self.assertTrue(conversation.view()["tekst"].startswith("Do: Jurek.\n"), names)
+            conversation.answer(1)  # Wyślij
+            self.assertEqual(mailbox.mails[0][:2], ("jurek@example.com", "Re: Ciocia"))
 
     def test_no_greeting_when_the_thread_goes_on(self):
         kompan, client, _ = setup(said("Co dopiszesz?", "Że przyjdę", "Nic"))
@@ -536,7 +576,7 @@ class ReplyTest(unittest.TestCase):
         conversation.answer(1)  # Odpowiedz
         self.assertIn("chce odpowiedzieć na wiadomość", client.calls[2]["messages"][-1]["content"][0]["text"])
         conversation.answer(1)
-        self.assertTrue(conversation.view()["tekst"].startswith("Wiadomość dla: Mama"))
+        self.assertTrue(conversation.view()["tekst"].startswith("Do: Mama.\n"))
         options = texts(conversation.view()["opcje"])
         conversation.answer(options.index(SEND) + 1)
         self.assertEqual(mailbox.mails[0][1], "Re: Obiad")

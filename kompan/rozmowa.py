@@ -128,7 +128,8 @@ ASK_LINES = 3
 NOBODY, MORE_PEOPLE, THATS_ALL = "Nikomu", "Inne osoby", "To wszystko"
 ANYONE_ELSE = "Komuś jeszcze?"
 SEND, FIX, DONT_SEND = "Wyślij", "Popraw", "Nie wysyłaj"
-FOR = "Wiadomość dla: "
+# The first sentence read aloud: who the message goes to, so it can still be stopped
+FOR = "Do: {}."
 SEND_ASK = "Wysłać?"
 FIX_MESSAGE = ("Popraw wiadomość. Dopytaj, co w niej zmienić, a potem zaproponuj ją jeszcze raz "
                "w polu przekaz; odbiorcy zostają ci sami: {}.")
@@ -272,7 +273,7 @@ def problems(answer: dict, people: list[str] = (), sent: list[str] = ()) -> list
 
 
 def message_text(names: list[str], text: str) -> str:
-    return f"{FOR}{', '.join(names)}\n\n{text}\n\n{SEND_ASK}"
+    return f"{FOR.format(', '.join(names))}\n\n{text}\n\n{SEND_ASK}"
 
 
 def review_text(texts: list[str]) -> str:
@@ -736,11 +737,15 @@ class Conversation:
     def _proposal(self, proposal: dict) -> dict | None:
         """The AI's proposal as a flow to show, or None."""
         people = self.kompan.message_people()
-        if self.reply_to and proposal["tresc"] and self.kompan.messages_on:
-            # An answer in a topic: straight to the confirmation, to its person
+        meant = [name.strip() for name in proposal["dla"] if name.strip()]
+        if self.reply_to and proposal["tresc"] and self.kompan.messages_on and \
+                set(meant) <= {self.reply_to["osoba"].strip()}:
+            # An answer in a topic, written to its person: straight to the confirmation.
+            # A letter written to someone else (the sender asks to write to Mama)
+            # goes as a new message below; reply_to stays for an answer later.
             name = self.reply_to["osoba"]
             return {"etap": "potwierdz", "pytanie": proposal["pytanie"], "tresc": proposal["tresc"],
-                    "powitanie": proposal.get("powitanie", ""), "dla": [name],
+                    "powitanie": proposal.get("powitanie", ""), "dla": [name], "dla_modelu": proposal["dla"],
                     "kandydaci": [name], "odbiorcy": [name], "strona": 0, "odpowiedz": True}
         if not (people and proposal["tresc"]):
             return None
@@ -748,7 +753,7 @@ class Conversation:
         candidates = first + [name for name in people if name not in first]
         flow = {"etap": "kto", "pytanie": proposal["pytanie"], "tresc": proposal["tresc"],
                 "powitanie": proposal.get("powitanie", ""), "temat": proposal.get("temat", ""), "dla": first,
-                "kandydaci": candidates, "odbiorcy": [], "strona": 0}
+                "dla_modelu": proposal["dla"], "kandydaci": candidates, "odbiorcy": [], "strona": 0}
         again = [name for name in self.fix_for if name in people]
         if again:  # after Popraw - the same people, straight to the confirmation
             flow.update(etap="potwierdz", odbiorcy=again)
@@ -798,7 +803,8 @@ class Conversation:
         if chosen == SEND:
             letter = self._letter(flow)
             queued = self._send(flow)
-            self.log.write("wiadomosc_do_wysylki", do=[m["do"] for m in queued], tresc=letter)
+            self.log.write("wiadomosc_do_wysylki", do=[m["do"] for m in queued], tresc=letter,
+                           odpowiedz=bool(flow.get("odpowiedz")), dla_modelu=flow.get("dla_modelu", []))
             # answer() waits a moment for the sending, then the result is shown
             flow.update(etap="wynik", wiadomosci=[m["id"] for m in queued], tekst="")
             self._save()
