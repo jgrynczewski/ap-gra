@@ -581,6 +581,20 @@ class ReplyTest(unittest.TestCase):
         conversation.answer(options.index(SEND) + 1)
         self.assertEqual(mailbox.mails[0][1], "Re: Obiad")
 
+    def test_news_of_a_message_is_not_lost_after_back(self):
+        kompan, client, _ = setup(said("Jak minął dzień?", "Dobrze", "Źle"), said("A co jutro?", "Nic", "Spacer"),
+                                  said("A co jutro?", "Nic", "Spacer"))
+        conversation = kompan.new()
+        kompan.correspondence.receive(mail())
+        works = []
+        kompan.run = works.append
+        conversation.answer(1)
+        conversation.back()  # before the AI answered
+        works.pop()()
+        conversation.answer(1)
+        works.pop()()
+        self.assertIn("(Przyszła wiadomość. Pisze Mama.)", client.calls[-1]["messages"][-1]["content"][0]["text"])
+
     def test_later_during_a_conversation(self):
         kompan, client, _ = setup(said("Jak minął dzień?", "Dobrze", "Źle"),
                                   said("A co jutro?", "Nic", "Spacer", mail=True), said("OK?", "Tak", "Nie"))
