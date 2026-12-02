@@ -607,7 +607,7 @@ class MessagesTest(unittest.TestCase):
         conversation.answer(1)  # Jurek
         conversation.answer(2)  # To wszystko
         view = conversation.view()
-        self.assertTrue(view["tekst"].startswith("Wiadomość dla: Mama, Jurek\n\n" + LEKI[1]), view["tekst"])
+        self.assertTrue(view["tekst"].startswith("Do: Mama, Jurek.\n\n" + LEKI[1]), view["tekst"])
         self.assertEqual(texts(view["opcje"]), [SEND, FIX, DONT_SEND])
         conversation.answer(1)  # Wyślij
         self.assertEqual([m[0] for m in mailbox.mails], ["mama@example.com", "jurek@example.com"])
@@ -683,7 +683,7 @@ class MessagesTest(unittest.TestCase):
         self.assertEqual(conversation.view()["tekst"], "Co poprawić?")
         conversation.answer(1)
         view = conversation.view()
-        self.assertTrue(view["tekst"].startswith("Wiadomość dla: Jurek\n\n" + better[1]), view["tekst"])
+        self.assertTrue(view["tekst"].startswith("Do: Jurek.\n\n" + better[1]), view["tekst"])
         conversation.answer(1)
         self.assertEqual([m[0] for m in mailbox.mails], ["jurek@example.com"])
 
@@ -693,7 +693,7 @@ class MessagesTest(unittest.TestCase):
         conversation.answer(1)  # Mama
         conversation.answer(3)  # To wszystko
         self.assertTrue(conversation.view()["tekst"].startswith(
-            "Wiadomość dla: Mama\n\nCześć Mamo, Leki dostaję za późno."), conversation.view()["tekst"])
+            "Do: Mama.\n\nCześć Mamo, Leki dostaję za późno."), conversation.view()["tekst"])
         conversation.answer(1)  # Wyślij
         body = mailbox.mails[0][2]
         self.assertTrue(body.startswith("Cześć Mamo,\n\nLeki dostaję za późno.\n\nRadek\n"), body)
