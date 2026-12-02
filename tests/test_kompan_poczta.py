@@ -17,7 +17,7 @@ from engine.screen import text_lines  # noqa: E402
 from kompan.poczta import (CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAITING, Checker, Inbox,  # noqa: E402
                            attachments_text, html_text, no_reply, parse, parts, sender_confirmed, strip_quotes,
                            title_of)
-from kompan.rozmowa import CZYTANIE, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES  # noqa: E402
+from kompan.rozmowa import CZYTANIE, PRZEKAZ, PYTANIE, SEND, YES  # noqa: E402
 from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
                              POCZTA, REPLY, WRITE, pages, reminder)
 from test_kompan import Mailbox, make, said, texts  # noqa: E402
@@ -532,33 +532,6 @@ class ReplyTest(unittest.TestCase):
         opening = client.calls[0]["messages"][0]["content"][0]["text"]
         for note in ("spoza listy", "niepotwierdzony", "link"):
             self.assertNotIn(note, opening)
-
-    def test_asking_someone_close_first(self):
-        ask = ("Do kogo?", "Jan prosi mnie o kod z SMS. Co o tym myślisz?", ["Jurek"])
-        answer = ("Odpisać?", "Nie podam kodu.", ["Jan Kowalski"], "Dzień dobry,")
-        kompan, _, mailbox = setup(said("Jan prosi o kod z SMS. To ryzykowne.", "Najpierw zapytam kogoś bliskiego",
-                                        "Nie teraz"),
-                                   said("Napisać do Jurka?", "OK", "Dalej", message=ask),
-                                   said("Zapytane.", "Odpisz Janowi", "Nie teraz"),
-                                   said("Gotowe.", "OK", "Dalej", message=answer))
-        message = kompan.correspondence.receive(mail(sender="jan@example.com", name="Jan Kowalski", auth=None,
-                                                     subject="Kod", body="Podaj kod z SMS."))
-        conversation = kompan.reply(message)
-        conversation.answer(1)  # Najpierw zapytam kogoś bliskiego
-        view = conversation.view()
-        self.assertEqual(view["status"], PRZEKAZ)
-        self.assertEqual(texts(view["opcje"])[0], "Jurek")  # a usual message: choosing people, not to Jan
-        conversation.answer(1)  # Jurek
-        conversation.answer(texts(conversation.view()["opcje"]).index(THATS_ALL) + 1)
-        self.assertTrue(conversation.view()["tekst"].startswith("Wiadomość dla: Jurek"))
-        conversation.answer(1)  # Wyślij
-        self.assertEqual(mailbox.mails[0][0], "jurek@example.com")
-        conversation.answer(1)  # Dalej
-        conversation.answer(1)  # Odpisz Janowi - the reply is still possible
-        conversation.answer(1)
-        self.assertTrue(conversation.view()["tekst"].startswith("Wiadomość dla: Jan Kowalski"))
-        conversation.answer(1)  # Wyślij
-        self.assertEqual(mailbox.mails[1][:2], ("jan@example.com", "Re: Kod"))
 
     def test_a_message_during_a_conversation(self):
         answer = ("Odpisać tak?", "Radek przyjdzie.", ["Mama"])

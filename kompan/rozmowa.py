@@ -757,7 +757,7 @@ class Conversation:
     def _proposal(self, proposal: dict) -> dict | None:
         """The AI's proposal as a flow to show, or None."""
         people = self.kompan.message_people()
-        if self.reply_to and proposal["tresc"] and self.kompan.messages_on and not self._asks_someone_else(proposal):
+        if self.reply_to and proposal["tresc"] and self.kompan.messages_on:
             # An answer in a topic: straight to the confirmation, to its person
             name = self.reply_to["osoba"]
             return {"etap": "potwierdz", "pytanie": proposal["pytanie"], "tresc": proposal["tresc"],
@@ -774,15 +774,6 @@ class Conversation:
         if again:  # after Popraw - the same people, straight to the confirmation
             flow.update(etap="potwierdz", odbiorcy=again)
         return flow
-
-    def _asks_someone_else(self, proposal: dict) -> bool:
-        """During a reply: a message to other people from the list, not to the
-        sender ("Najpierw zapytam kogoś bliskiego") - a usual message, the
-        reply stays possible."""
-        sender = self.reply_to["osoba"]
-        people = self.kompan.message_people()
-        return sender not in proposal["dla"] and any(
-            name in people and name != sender for name in [*proposal["dla"], *self.fix_for])
 
     @staticmethod
     def _letter(flow: dict, between: str = "\n\n") -> str:
@@ -834,8 +825,7 @@ class Conversation:
             self._save()
             return ""
         if chosen in (DONT_SEND, NOBODY):
-            if flow.get("odpowiedz"):
-                self.reply_to = None
+            self.reply_to = None
             return self._message_end(NOT_SENT, "nie")
         if chosen == FIX:
             self.fix_for = flow["odbiorcy"]
