@@ -155,6 +155,11 @@ WRITE_OPENING = ("Ta osoba chce napisać dalej do: {osoba}, w temacie: {temat}. 
 # Greeting at the start of a topic; when the thread goes on - none
 GREET = "\n(Ta osoba jeszcze nie pisała w tym temacie: odpowiedź zaczyna się od powitania.)"
 NO_GREETING = "\n(Ta osoba już pisała w tym temacie: bez powitania, pole powitanie puste.)"
+# Facts about a received message the model cannot know for sure (see "Wiadomości od ludzi")
+NOT_ON_LIST = "\n(Nadawca spoza listy osób.)"
+NOT_CONFIRMED = "\n(Nadawca niepotwierdzony.)"
+HAS_LINK = "\n(W treści jest link.)"
+LINK = re.compile(r"https?://|\bwww\.", re.IGNORECASE)
 
 RETURN_LABEL = "Wróć do rozmowy: "
 # Fixed texts of the boards in AP, read in the narrator's voice
@@ -274,6 +279,20 @@ def problems(answer: dict, people: list[str] = (), sent: list[str] = ()) -> list
 
 def message_text(names: list[str], text: str) -> str:
     return f"{FOR.format(', '.join(names))}\n\n{text}\n\n{SEND_ASK}"
+
+
+def sender_notes(message: dict) -> str:
+    """Notes for the model under a received message: a sender from outside the
+    list, an unconfirmed sender, a link in the text. Older messages without
+    the fields get no notes."""
+    notes = ""
+    if not message.get("z_listy", True):
+        notes += NOT_ON_LIST
+    if not message.get("potwierdzony", True):
+        notes += NOT_CONFIRMED
+    if LINK.search(message.get("tresc", "")):
+        notes += HAS_LINK
+    return notes
 
 
 def review_text(texts: list[str]) -> str:
@@ -440,8 +459,10 @@ class Kompan:
                 "napisal": any(m["kierunek"] == TO for m in topic)}
 
     def reply_opening(self, message: dict, context: dict) -> str:
-        template = REPLY_OPENING if message["kierunek"] == FROM else WRITE_OPENING
-        return template.format(**message) + (NO_GREETING if context["napisal"] else GREET)
+        if message["kierunek"] != FROM:
+            return WRITE_OPENING.format(**message) + (NO_GREETING if context["napisal"] else GREET)
+        return (REPLY_OPENING.format(**message) + (NO_GREETING if context["napisal"] else GREET)
+                + sender_notes(message))
 
     def reply(self, message: dict) -> Conversation:
         """ODPOWIEDZ / ODPISZ Z KOMPANEM in WIADOMOŚCI: a new conversation about the message."""
