@@ -557,6 +557,22 @@ class ReplyTest(unittest.TestCase):
         opening = client.calls[0]["messages"][0]["content"][0]["text"]
         self.assertIn("już pisała w tym temacie: bez powitania", opening)
 
+    def test_sender_notes_in_the_opening(self):
+        kompan, client, _ = setup(said("Co odpowiesz?", "Nie teraz", "Najpierw zapytam kogoś bliskiego"))
+        kompan.reply(kompan.correspondence.receive(mail(
+            sender="obcy@example.org", name="Obcy", auth=None, body="Podaj kod z SMS na www.example.org")))
+        opening = client.calls[0]["messages"][0]["content"][0]["text"]
+        self.assertIn("(Nadawca spoza listy osób.)", opening)
+        self.assertIn("(Nadawca niepotwierdzony.)", opening)
+        self.assertIn("(W treści jest link.)", opening)
+
+    def test_no_sender_notes_for_a_known_sender(self):
+        kompan, client, _ = setup(said("Co odpowiesz?", "Przyjdę", "Nie"))
+        kompan.reply(kompan.correspondence.receive(mail()))
+        opening = client.calls[0]["messages"][0]["content"][0]["text"]
+        for note in ("spoza listy", "niepotwierdzony", "link"):
+            self.assertNotIn(note, opening)
+
     def test_a_message_during_a_conversation(self):
         answer = ("Odpisać tak?", "Radek przyjdzie.", ["Mama"])
         kompan, client, mailbox = setup(said("Jak minął dzień?", "Dobrze", "Źle"),
@@ -580,6 +596,20 @@ class ReplyTest(unittest.TestCase):
         options = texts(conversation.view()["opcje"])
         conversation.answer(options.index(SEND) + 1)
         self.assertEqual(mailbox.mails[0][1], "Re: Obiad")
+
+    def test_news_of_a_message_is_not_lost_after_back(self):
+        kompan, client, _ = setup(said("Jak minął dzień?", "Dobrze", "Źle"), said("A co jutro?", "Nic", "Spacer"),
+                                  said("A co jutro?", "Nic", "Spacer"))
+        conversation = kompan.new()
+        kompan.correspondence.receive(mail())
+        works = []
+        kompan.run = works.append
+        conversation.answer(1)
+        conversation.back()  # before the AI answered
+        works.pop()()
+        conversation.answer(1)
+        works.pop()()
+        self.assertIn("(Przyszła wiadomość. Pisze Mama.)", client.calls[-1]["messages"][-1]["content"][0]["text"])
 
     def test_later_during_a_conversation(self):
         kompan, client, _ = setup(said("Jak minął dzień?", "Dobrze", "Źle"),

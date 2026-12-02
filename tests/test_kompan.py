@@ -631,6 +631,29 @@ class MessagesTest(unittest.TestCase):
         self.assertIn("wiadomosc_do_wysylki", kinds(conversation))
         self.assertIn("wysylka_wynik", kinds(conversation))
 
+    def test_what_was_sent_is_not_lost_after_back(self):
+        kompan, client, mailbox, conversation = self.flow(A2, A2, A3)
+        conversation.answer(1)  # Mama
+        conversation.answer(3)  # To wszystko
+        conversation.answer(1)  # Wyślij
+        conversation.answer(1)  # Dalej
+        works = []
+        kompan.run = works.append
+        conversation.answer(1)  # the AI hears what was sent...
+        self.assertIn("(Wiadomość wysłana do: Mama.)", conversation.steps[-1]["wybor"])
+        self.assertEqual(conversation.status, MYSLI)
+        conversation.back()  # ...but WRÓĆ comes before its answer
+        works.pop()()
+        self.assertIn("odpowiedz_ai_pominieta", kinds(conversation))
+        conversation.answer(1)  # the same choice again
+        works.pop()()
+        self.assertIn("(Wiadomość wysłana do: Mama.)", client.calls[-1]["messages"][-1]["content"][0]["text"])
+        # The answer was heard, then WRÓĆ: told once more - harmless
+        conversation.back()
+        kompan.run = lambda work: work()
+        conversation.answer(1)
+        self.assertIn("(Wiadomość wysłana do: Mama.)", client.calls[-1]["messages"][-1]["content"][0]["text"])
+
     def test_the_subject_comes_from_the_message_not_the_conversation(self):
         subject = ("Przekazać?", "Leki dostaję za późno.", ["Mama"], "Cześć Mamo,", "Leki za późno")
         kompan, client, mailbox, conversation = self.flow(said("Dobrze.", "OK", "Dalej"), message=subject)
