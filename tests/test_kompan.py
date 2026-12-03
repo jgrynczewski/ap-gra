@@ -1,6 +1,7 @@
 """Kompan (kompan/) with a fake AI - no internet, no key, no cost. The AI work
 runs synchronously, so a test reads the state right after an answer."""
 
+import email.utils
 import json
 import os
 import sys
@@ -852,6 +853,36 @@ class MessagesTest(unittest.TestCase):
                                                {"Od": "Radek Nowak", "Message-ID": "<1@x>"})
         self.assertEqual(sent[2][0], 'Radek Nowak <kompan@gmail.com>')
         self.assertFalse(Gmail("", "").configured())
+
+    def test_gmail_mail_has_a_date(self):
+        mails = []
+
+        class FakeSMTP:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def login(self, user, password):
+                pass
+
+            def send_message(self, mail):
+                mails.append(mail)
+
+        with mock.patch("kompan.wiadomosci.smtplib.SMTP_SSL", FakeSMTP):
+            Gmail("kompan@gmail.com", "haslo")("mama@example.com", "Temat", "Treść", {"Message-ID": "<1@x>"})
+            Gmail("kompan@gmail.com", "haslo")("mama@example.com", "Temat", "Treść",
+                                               {"Date": "Thu, 03 Dec 2026 20:00:00 +0100"})
+        mail = mails[0]
+        for header in ("Date", "From", "To", "Subject", "Message-ID"):
+            self.assertTrue(mail[header], header)
+        self.assertIsNotNone(email.utils.parsedate_to_datetime(mail["Date"]).tzinfo)
+        # A date given by the caller is kept, never a second one
+        self.assertEqual(mails[1].get_all("Date"), ["Thu, 03 Dec 2026 20:00:00 +0100"])
 
     def test_bad_osoby_json(self):
         data = Path(tempfile.mkdtemp())
