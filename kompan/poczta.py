@@ -241,13 +241,68 @@ def no_reply(address: str) -> bool:
     return any(name in local for name in NO_REPLY_NAMES)
 
 
+# A mail that did not reach someone (a bounce): who sends it, the reasons by
+# the status code (RFC 3463) - fixed texts, no AI
+BOUNCE_NAMES = ("mailerdaemon", "postmaster")
+BOUNCE_SENDER = "Poczta"  # who "writes" a bounce (announcements, Pisze ...)
+BOUNCE_REASONS = (("5.7.", "Serwer odbiorcy uznał ją za spam albo ją zablokował."),
+                  ("5.1.", "Nie ma takiego adresu."),
+                  ("5.2.2", "Skrzynka odbiorcy jest pełna."))
+BOUNCE_OTHER = "Serwer odbiorcy ją odrzucił."
+BOUNCE_DELAY = "Poczta spróbuje wysłać ją jeszcze raz, zwykle nie trzeba nic robić."
+
+
+def bounce_reason(status: str, delayed: bool) -> str:
+    if delayed:
+        return BOUNCE_DELAY
+    return next((text for code, text in BOUNCE_REASONS if status.startswith(code)), BOUNCE_OTHER)
+
+
+def _field(block, name: str) -> str:
+    """ "rfc822; a@b.pl" -> "a@b.pl" """
+    return str(block.get(name, "")).rpartition(";")[2].strip()
+
+
+def bounce(mail, address: str, references: list[str]) -> dict | None:
+    """{"message_id", "adres", "status", "opoznienie", "powod"} of a delivery
+    report (multipart/report with message/delivery-status, as Gmail sends
+    it; or a mail from mailer-daemon / postmaster); None - not a bounce.
+    message_id - of the mail that did not reach: from the attached headers
+    of the original, else the last of In-Reply-To / References."""
+    local = re.sub(r"[-_.+]", "", address.rpartition("@")[0].lower())
+    report = (mail.get_content_type() == "multipart/report"
+              and str(mail.get_param("report-type", "")).lower() == "delivery-status")
+    recipient, action, status, original = "", "", "", ""
+    for part in mail.walk():
+        kind = part.get_content_type()
+        if kind == "message/delivery-status":
+            report = True
+            for block in part.get_payload() or []:  # the first block: the whole report; then per recipient
+                recipient = recipient or _field(block, "Final-Recipient").lower()
+                action = action or str(block.get("Action", "")).strip().lower()
+                status = status or _field(block, "Status")
+        elif kind == "text/rfc822-headers" and not original:
+            original = str(email.message_from_string(part.get_content()).get("Message-ID", "")).strip()
+        elif kind == "message/rfc822" and not original:
+            inner = part.get_payload()
+            inner = inner[0] if isinstance(inner, list) and inner else inner
+            original = str(inner.get("Message-ID", "") if hasattr(inner, "get") else "").strip()
+    if not report and not any(name in local for name in BOUNCE_NAMES):
+        return None
+    if not original and references:
+        original = references[-1]
+    delayed = action == "delayed" or (not action and status.startswith("4."))
+    return {"message_id": original, "adres": recipient, "status": status, "opoznienie": delayed,
+            "powod": bounce_reason(status, delayed)}
+
+
 def parse(raw: bytes) -> dict:
     """The parts of a mail that matter here."""
     mail = email.message_from_bytes(raw, policy=email.policy.default)
     name, address = parseaddr(str(mail.get("From", "")))
     body, html, attachments = None, None, []
     for part in mail.walk():
-        if part.is_multipart():
+        if part.is_multipart() or part.get_content_type() in ("message/delivery-status", "text/rfc822-headers"):
             continue
         disposition = part.get_content_disposition()
         if disposition == "attachment" or (disposition == "inline" and part.get_filename()):
@@ -274,7 +329,28 @@ def parse(raw: bytes) -> dict:
             "message_id": str(mail.get("Message-ID", "")).strip(),
             "odnosniki": re.findall(r"<[^>]+>", references), "czas": when, "tresc": text,
             "zalaczniki": attachments, "potwierdzony": sender_confirmed(mail, address), "inni": others,
-            "automat": automatic(mail) or no_reply(address), "bez_odpowiedzi": no_reply(address)}
+            "automat": automatic(mail) or no_reply(address), "bez_odpowiedzi": no_reply(address),
+            "zwrot": bounce(mail, address, re.findall(r"<[^>]+>", references))}
+
+
+def bounced_names(sent: dict, address: str) -> list[str]:
+    """Who of the recipients of a sent message the bounce is about: by the
+    address in the report; unknown - all of them."""
+    everybody = [{"imie": sent["osoba"], "email": sent["email"]}, *sent.get("inni", [])]
+    found = [p["imie"] for p in everybody if address and p["email"].lower() == address]
+    return found or [p["imie"] for p in everybody]
+
+
+def writer(message: dict) -> str:
+    """Who to name as writing a received message: Poczta for a bounce (it
+    is kept under the person the mail was for)."""
+    return BOUNCE_SENDER if message.get("zwrot") else message["osoba"]
+
+
+def bounce_news(message: dict) -> str:
+    """ "Twoja wiadomość do: Tomek nie doszła." (or: jeszcze nie doszła)"""
+    bounced = message["zwrot"]
+    return f"Twoja wiadomość do: {', '.join(bounced['do'])} {'jeszcze ' if bounced['opoznienie'] else ''}nie doszła."
 
 
 def attachments_text(attachments: list[dict]) -> str:
@@ -371,6 +447,7 @@ class Correspondence:
             if mail["message_id"] and any(m.get("message_id") == mail["message_id"] for m in self._all()):
                 return None  # already here
             parent = self._topic_of(mail["odnosniki"])
+            original = self._sent_one(mail["zwrot"]["message_id"]) if mail["zwrot"] else None
             message = {"id": f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}-{token_hex(2)}", "kierunek": FROM,
                        "osoba": name, "email": mail["adres"], "message_id": mail["message_id"],
                        "z_listy": known, "potwierdzony": mail["potwierdzony"], "automat": mail["automat"],
@@ -383,11 +460,35 @@ class Correspondence:
             if parent and parent["kierunek"] == TO:
                 # What the user wrote, to remind it before the reply (the screens are recorded now)
                 message["odpowiedz_na"] = {"czas": parent["czas"], "tresc": parent["tresc"]}
+            if original:
+                # A bounce of the user's mail: in the thread of the person it was for, told
+                # in simple words; the sent one is marked (not when only delayed)
+                bounced = mail["zwrot"]
+                message.update(osoba=original["osoba"], temat_id=original["temat_id"], temat=original["temat"],
+                               automat=True, bez_odpowiedzi=True,
+                               zwrot={"status": bounced["status"], "opoznienie": bounced["opoznienie"],
+                                      "powod": bounced["powod"], "wiadomosc": original["id"],
+                                      "do": bounced_names(original, bounced["adres"]),
+                                      "czas": original["czas"], "tresc": original["tresc"]})
+                message.pop("odpowiedz_na", None)
+                if not bounced["opoznienie"]:
+                    self.update(original["id"], nie_doszla={"powod": bounced["powod"], "status": bounced["status"],
+                                                            "czas": _now()})
             self._store(message)
         self.log.write("mail_przyjety", id=message["id"], osoba=name, adres=mail["adres"], z_listy=known,
                        potwierdzony=mail["potwierdzony"], automat=mail["automat"],
                        bez_odpowiedzi=mail["bez_odpowiedzi"], temat=message["temat"])
+        if mail["zwrot"]:
+            self.log.write("zwrot", id=message["id"], wiadomosc=original["id"] if original else "",
+                           message_id=mail["zwrot"]["message_id"], status=mail["zwrot"]["status"],
+                           opoznienie=mail["zwrot"]["opoznienie"])
         return message
+
+    def _sent_one(self, message_id: str) -> dict | None:
+        """The user's sent message with this Message-ID."""
+        if not message_id:
+            return None
+        return next((m for m in self._all() if m["kierunek"] == TO and m.get("message_id") == message_id), None)
 
     def sent(self, person: dict, title: str, text: str, message_id: str, subject: str,
              topic: dict | None = None, others: list[dict] = ()) -> dict:
@@ -449,10 +550,13 @@ class Correspondence:
         said = []
         for message in self.new():
             if not message["ogloszona"]:
-                said.append(f"Masz nową wiadomość. Pisze {message['osoba']}. Przeczytasz ją w Kompanie.")
+                if message.get("zwrot"):
+                    said.append(f"{bounce_news(message)} Więcej w Kompanie.")
+                else:
+                    said.append(f"Masz nową wiadomość. Pisze {message['osoba']}. Przeczytasz ją w Kompanie.")
                 self.update(message["id"], ogloszona=True)
         if startup and not said:
-            names = sorted({m["osoba"] for m in self.waiting()})
+            names = sorted({writer(m) for m in self.waiting()})
             if names:
                 said.append(f"W Kompanie czekają wiadomości od: {', '.join(names)}.")
         return said

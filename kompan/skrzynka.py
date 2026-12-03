@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 from engine.screen import MAX_LINES, text_lines
 
-from .poczta import CLOSED, FROM, NEW, WAITING, Correspondence, attachments_text, parts, readable
+from .poczta import CLOSED, FROM, NEW, WAITING, Correspondence, attachments_text, bounce_news, parts, readable
 
 ZONE = ZoneInfo("Europe/Warsaw")
 
@@ -36,6 +36,10 @@ NEW_MARK = " (nowa)"
 MACHINE = " To wiadomość automatyczna."
 MACHINE_NO_REPLY = " To wiadomość automatyczna, nie da się na nią odpowiedzieć."
 MAIL_BUTTON = "Wiadomości"
+# A mail of the user that did not reach someone: instead of Odpowiedz
+FORWARD = "Poproś kogoś o przekazanie"
+BOUNCE_TEXT = " Ta wiadomość: „{1}”"
+NOT_DELIVERED = " Nie doszła: {}"
 READ = "Przeczytaj"
 MAX_OPTIONS = 4
 
@@ -43,14 +47,18 @@ MAX_OPTIONS = 4
 TEXTS = {"dalej_poczta": NEXT, "odpowiedz": REPLY, "jeszcze_raz": AGAIN, "pozniej": LATER,
          "nie_odpowiadam": NO_REPLY, "wczesniejsza": EARLIER, "odpisz": WRITE, "wystarczy_poczta": ENOUGH,
          "inne_tematy": MORE_TOPICS, "wiadomosci": PEOPLE_TEXT, "brak_wiadomosci": NOTHING,
-         "wszystkie_przeczytane": ALL_READ, "przeczytaj": READ, "wiadomosci_przycisk": MAIL_BUTTON}
+         "wszystkie_przeczytane": ALL_READ, "przeczytaj": READ, "wiadomosci_przycisk": MAIL_BUTTON,
+         "popros_o_przekazanie": FORWARD}
 
 # Statuses of the mailbox view (AP)
 POCZTA, KONIEC, ROZMOWA = "poczta", "koniec", "rozmowa"
 
 
-def announcement(names: list[str], count: int) -> str:
-    """At the entry of Kompan: "Masz nową wiadomość. Pisze Mama." """
+def announcement(names: list[str], count: int, bounce: dict | None = None) -> str:
+    """At the entry of Kompan: "Masz nową wiadomość. Pisze Mama." bounce - the
+    only new message is a bounce: "Twoja wiadomość do: Tomek nie doszła." """
+    if count == 1 and bounce:
+        return bounce_news(bounce)
     if count == 1:
         return f"Masz nową wiadomość. Pisze {names[0]}."
     if len(names) == 1:
@@ -87,7 +95,7 @@ REMINDER = " To odpowiedź na Twoją wiadomość z {}: „{}”"
 REMINDER_SENTENCES, REMINDER_LINES = 2, 3  # longer: only the first sentence (cut to the lines)
 
 
-def reminder(original: dict) -> str:
+def reminder(original: dict, template: str = REMINDER) -> str:
     """ "To odpowiedź na Twoją wiadomość z 23.11: „Przyjedziesz w sobotę?”" - what
     the user wrote: whole when short, else the first sentence."""
     text = " ".join(readable(original["tresc"]).split())
@@ -102,10 +110,16 @@ def reminder(original: dict) -> str:
             text = f"{text} {word}".strip()
         text += "..."
     day = f"{datetime.fromisoformat(original['czas']).astimezone(ZONE):%d.%m}"
-    return REMINDER.format(day, text)
+    return template.format(day, text)
 
 
 def header(message: dict) -> str:
+    if message.get("zwrot"):
+        # "Twoja wiadomość do: Tomek, 01.12, 18:40, nie doszła. Nie ma takiego adresu. Ta wiadomość: „…”"
+        bounced = message["zwrot"]
+        state = "jeszcze nie doszła" if bounced["opoznienie"] else "nie doszła"
+        return (f"Twoja wiadomość do: {', '.join(bounced['do'])}, {when(bounced['czas'])}, {state}. "
+                f"{bounced['powod']}{reminder(bounced, BOUNCE_TEXT)}")
     if message["kierunek"] == FROM:
         machine = MACHINE_NO_REPLY if message.get("bez_odpowiedzi") else MACHINE if message.get("automat") else ""
         replied = reminder(message["odpowiedz_na"]) if message.get("odpowiedz_na") else ""
@@ -113,12 +127,14 @@ def header(message: dict) -> str:
         return (f"Pisze {message['osoba']}, {when(message['czas'])}. Temat: {message['temat']}."
                 f"{others}{machine}{replied}")
     names = names_short([message["osoba"], *[o["imie"] for o in message.get("inni", [])]])
-    return f"Twoja wiadomość do: {names}, {when(message['czas'])}. Temat: {message['temat']}."
+    failed = NOT_DELIVERED.format(message["nie_doszla"]["powod"]) if message.get("nie_doszla") else ""
+    return f"Twoja wiadomość do: {names}, {when(message['czas'])}. Temat: {message['temat']}.{failed}"
 
 
 def pages(message: dict) -> list[str]:
     """The texts of all the screens of a message."""
-    pieces = parts(readable(message["tresc"]))
+    # A bounce: only the header - the report of the mail server is not read out
+    pieces = [""] if message.get("zwrot") else parts(readable(message["tresc"]))
     head = header(message)
     if pieces[0] and text_lines(f"{head}\n\n{pieces[0]}") > MAX_LINES and \
             (message.get("odpowiedz_na") or message.get("inni")):
@@ -163,11 +179,14 @@ class Reader:
         text = texts[self.part]
         if self.part < len(texts) - 1:
             return text, [NEXT]
-        # From an address nobody reads (no-reply): no Odpowiedz - it would reach nobody
-        can_reply = not self.message.get("bez_odpowiedzi")
+        # From an address nobody reads (no-reply): no Odpowiedz - it would reach nobody;
+        # a bounce: asking someone close to pass the message on instead
+        bounced = self.message.get("zwrot") or {}
+        reply = ([FORWARD] if bounced and not bounced["opoznienie"] else []) or (
+            [] if self.message.get("bez_odpowiedzi") else [REPLY if self.mode == "nowa" else WRITE])
         if self.mode == "nowa":
-            return text, ([REPLY] if can_reply else []) + [AGAIN, LATER, NO_REPLY]
-        return text, ([EARLIER] if self.earlier else []) + ([WRITE] if can_reply else []) + [AGAIN, ENOUGH]
+            return text, reply + [AGAIN, LATER, NO_REPLY]
+        return text, ([EARLIER] if self.earlier else []) + reply + [AGAIN, ENOUGH]
 
     def choose(self, chosen: str) -> str | None:
         """Handles Dalej and Przeczytaj jeszcze raz; other choices are returned
@@ -319,7 +338,7 @@ class Mailbox:
         message = self.reader.message
         if chosen == EARLIER:
             self._open_topic(self.state["temat_id"], self.state["i"] + 1)
-        elif chosen in (REPLY, WRITE):
+        elif chosen in (REPLY, WRITE, FORWARD):
             conversation = self.reply(message)
             self.result = {"status": ROZMOWA, "rozmowa": conversation.id}
         elif chosen in (LATER, NO_REPLY):
