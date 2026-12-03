@@ -250,16 +250,37 @@ def same_text(a: str, b: str) -> bool:
     return " ".join(a.split()).lower() == " ".join(b.split()).lower()
 
 
+# Polish case endings of names: Jurek - Jurka, Jurkiem; Kasia - Kasię;
+# Kowalski - Kowalskiego; Piotr - Piotrze
+NAME_ENDINGS = ("a", "u", "y", "i", "e", "ę", "ą", "em", "om", "ie", "ze", "owi",
+                "iem", "ego", "emu", "iego", "iemu", "im", "iej")
+
+
+def name_forms(part: str) -> set[str]:
+    """A name (lowercase) and its inflected forms."""
+    stems = {part}
+    if part[-1] in "aeiouy":
+        stems.add(part[:-1])           # Kasia - Kasi, Kasię; Kowalski - Kowalskiego
+    if part.endswith(("ek", "eł")):
+        stems.add(part[:-2] + part[-1])  # Jurek - Jurka; Paweł - Pawła
+    forms = {part}
+    for stem in stems:
+        if len(stem) >= 4:
+            forms.add(stem)
+        if len(stem) >= 2:
+            forms.update(stem + ending for ending in NAME_ENDINGS)
+    return forms
+
+
 def private_word(query: str, names: list[str]) -> str:
     """A name (also inflected: Jurek - Jurka) or an e-mail address in a search
-    query; "" - none."""
+    query; "" - none. Only whole words: "piosenka" is not Piotr."""
     if EMAIL.search(query):
         return "adres e-mail"
-    words = re.findall(r"\w+", query.lower())
+    words = set(re.findall(r"\w+", query.lower()))
     for name in names:
         for part in re.findall(r"\w+", name.lower()):
-            stem = part if len(part) < 5 else part[:-2]
-            if any(word == part or (len(part) >= 5 and word.startswith(stem)) for word in words):
+            if words & name_forms(part):
                 return part
     return ""
 
@@ -270,13 +291,14 @@ def shown_options(answer: dict) -> list[str]:
     return answer["opcje"] + ([found["opcja"]] if found["zapytanie"] else [])
 
 
-def problems(answer: dict, people: list[str] = (), sent: list[str] = (), search: bool = False,
-             private: list[str] = ()) -> list[str]:
+def problems(answer: dict, people: list[str] = (), sent: list[str] = (),
+             search: bool = False) -> list[str]:
     """What breaks the rules in a (schema-valid) AI answer; [] = fine.
     people - who messages can go to (with nobody, a proposal is ignored);
     sent - the texts already sent from this conversation (not again);
     search - looking something up is possible now (otherwise a proposal is
-    ignored); private - names that may not go to the search engine."""
+    ignored). A name in the search query is not a problem here: the proposal
+    is dropped (Conversation._valid_answer), the conversation goes on."""
     found = []
     text = answer["wypowiedz"].strip()
     if not text:
@@ -331,9 +353,6 @@ def problems(answer: dict, people: list[str] = (), sent: list[str] = (), search:
             found.append(f"z propozycją sprawdzenia (pole szukaj) najwyżej {MAX_OPTIONS - 1} odpowiedzi do wyboru")
         if len(query) > QUERY_CHARS:
             found.append(f"pole szukaj.zapytanie: najwyżej {QUERY_CHARS} znaków")
-        word = private_word(query, private)
-        if word:
-            found.append(f"pole szukaj.zapytanie: sam temat, bez imion i adresów (jest: {word})")
     return found
 
 
@@ -746,12 +765,18 @@ class Conversation:
                                         self.kompan.with_notes(messages), SCHEMA)
             search = self.kompan.search_on()
             found = problems(answer, self.kompan.message_people() + ([self.reply_to["osoba"]] if self.reply_to else []),
-                             self.kompan.outbox.sent_proposals(self.id), search, self.kompan.private_names())
+                             self.kompan.outbox.sent_proposals(self.id), search)
             if not found:
                 proposal = answer["przekaz"]
                 lookup = answer.get("szukaj") or NO_SEARCH
                 lookup = ({"opcja": lookup["opcja"].strip(), "zapytanie": lookup["zapytanie"].strip()}
                           if search and lookup["zapytanie"].strip() else dict(NO_SEARCH))
+                word = private_word(lookup["zapytanie"], self.kompan.private_names())
+                if word:
+                    # Privacy: no search with a name or an address - only the
+                    # proposal goes, the answer stays
+                    self.log.write("szukanie_pominiete", zapytanie=lookup["zapytanie"], powod=word)
+                    lookup = dict(NO_SEARCH)
                 return {"wypowiedz": answer["wypowiedz"].strip(),
                         "opcje": [o.strip() for o in answer["opcje"]],
                         "tytul_rozmowy": answer["tytul_rozmowy"].strip(),

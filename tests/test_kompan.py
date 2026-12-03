@@ -24,8 +24,8 @@ from kompan.notatki import GUESS, POSTPONE, REVIEW_AT, USER  # noqa: E402
 from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX, FIXED, GOOD,  # noqa: E402
                             INNE_PROPOZYCJE, LIMIT, MORE_PEOPLE, MYSLI, NOBODY, NOT_NOW, PRZEGLAD,
                             PRZEKAZ, PYTANIE, REST_GOOD, SEND, SOMETHING_WRONG, THATS_ALL, WINDOW_KEEP,
-                            WINDOW_MAX, WRONG, ZMIEN_TEMAT, ConversationError, Kompan, problems,
-                            review_text, stamp)
+                            WINDOW_MAX, WRONG, ZMIEN_TEMAT, ConversationError, Kompan, private_word,
+                            problems, review_text, stamp)
 from kompan.wiadomosci import SENT, WAITING, Gmail, People  # noqa: E402
 from kreator.ai import AI  # noqa: E402
 from test_kreator import FakeClient, response  # noqa: E402
@@ -941,18 +941,34 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(len(client.calls), 2)
         self.assertNotIn("tools", client.calls[1])
 
-    def test_a_name_or_address_in_the_query_is_sent_back(self):
+    def test_a_name_or_address_in_the_query_drops_only_the_proposal(self):
         bad = said("Gdzie?", "Tu", "Tam", search=("Sprawdźmy", "Jurka Kowalskiego adres"))
         mail = said("Gdzie?", "Tu", "Tam", search=("Sprawdźmy", "jurek@example.com"))
-        kompan, client = make(bad, mail, self.ASK, search_limit=10)
+        kompan, client = make(bad, mail, search_limit=10)
         (kompan.data / "osoby.json").write_text(json.dumps(
             {"uzytkownik": "Adam", "osoby": [{"imie": "Jurek", "email": "j@example.com", "wiadomosci": True}]},
             ensure_ascii=False), encoding="utf-8")
         conversation = kompan.new()
-        self.assertEqual(conversation.view()["tekst"], self.ASK["wypowiedz"])
-        fixes = [c["messages"][-1]["content"][0]["text"] for c in client.calls[1:]]
-        self.assertIn("bez imion i adresów (jest: jurek)", fixes[0])
-        self.assertIn("(jest: adres e-mail)", fixes[1])
+        # The answer stays (no second try), without the proposal
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(texts(conversation.view()["opcje"]), ["Tu", "Tam"])
+        self.assertEqual(conversation.steps[-1]["ai"]["szukaj"], {"opcja": "", "zapytanie": ""})
+        self.assertIn("szukanie_pominiete", kinds(conversation))
+        conversation.answer(1)
+        self.assertEqual(texts(conversation.view()["opcje"]), ["Tu", "Tam"])
+        self.assertEqual(len(client.calls), 2)
+
+    def test_names_inflected_but_not_ordinary_words(self):
+        for query, names in (("prezent dla Jurka", ["Jurek"]), ("rozmowa z Kasią", ["Kasia"]),
+                             ("adres pana Kowalskiego", ["Jan Kowalski"]), ("Piotrze", ["Piotr"]),
+                             ("list do Pawła", ["Paweł"]), ("Marek", ["Marek"])):
+            self.assertTrue(private_word(query, names), query)
+        for query, names in (("jak się nazywa ta piosenka", ["Piotr"]),
+                             ("kasa biletowa filharmonia", ["Kasia"]),
+                             ("koncerty w marcu filharmonia", ["Marek"]),
+                             ("Jura krakowsko-częstochowska szlaki", ["Jurek"]),
+                             ("ani jednego koncertu", ["Ania"])):
+            self.assertEqual(private_word(query, names), "", query)
 
     def test_too_many_answers_with_the_proposal(self):
         four = said("Gdzie?", "A", "B", "C", "D", search=("Sprawdźmy", "tablice ogłoszeń"))
