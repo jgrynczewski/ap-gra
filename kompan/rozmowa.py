@@ -774,11 +774,12 @@ class Conversation:
         people = self.kompan.message_people()
         meant = [name.strip() for name in proposal["dla"] if name.strip()]
         everybody = self._reply_people()
-        if self.reply_to and proposal["tresc"] and self.kompan.messages_on and set(meant) <= set(everybody):
-            # An answer in a topic, written to its people: straight to the confirmation.
-            # A letter written to someone else (the sender asks to write to Mama)
-            # goes as a new message below; reply_to stays for an answer later.
-            name = self.reply_to["osoba"]
+        name = self.reply_to["osoba"] if self.reply_to else ""
+        if self.reply_to and proposal["tresc"] and self.kompan.messages_on and set(meant) <= set(everybody) \
+                and (not meant or name in meant):
+            # An answer in a topic, written to its sender (and maybe the others): straight to the
+            # confirmation. A letter written to someone else - also to one who only got a copy
+            # (asking Mama for advice) - goes as a new message below; reply_to stays for an answer later.
             flow = {"etap": "potwierdz", "pytanie": proposal["pytanie"], "tresc": proposal["tresc"],
                     "powitanie": proposal.get("powitanie", ""), "dla": [n for n in everybody if n in meant] or [name],
                     "dla_modelu": proposal["dla"], "kandydaci": [name], "odbiorcy": [name], "strona": 0,
@@ -904,8 +905,10 @@ class Conversation:
         if flow.get("odpowiedz") and self.reply_to:
             context = self.reply_to
             person = kompan.people.find(context["osoba"]) or {"imie": context["osoba"], "email": context["email"]}
-            # Everybody: one mail (To: the sender, Cc: the others), so it stays one thread for all
-            others = [o for o in context.get("inni", []) if o["imie"] in flow["odbiorcy"][1:]]
+            # Everybody: one mail (To: the sender, Cc: the others), so it stays one thread for all.
+            # Only the sender or everybody can be chosen - the others by their addresses, not
+            # the names (two people without a name from one domain have the same label)
+            others = list(context.get("inni", [])) if len(flow["odbiorcy"]) > 1 else []
             queued = kompan.outbox.add(user, [person], letter, self.id, reply=context, proposal=flow["tresc"],
                                        copy=others)
             for message in queued:

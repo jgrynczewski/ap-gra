@@ -689,6 +689,31 @@ class EverybodyTest(unittest.TestCase):
         conversation.answer(1)
         self.assertTrue(conversation.view()["tekst"].startswith("Do: Mama, Jurek, Piotr Nowak.\n\nCześć wszystkim,"))
 
+    def test_a_letter_only_to_someone_in_the_copy_is_a_new_message(self):
+        # Asking Jurek (on the list, got a copy) for advice must not go to the sender
+        answer = ("Zapytać Jurka?", "Mama prosi mnie o pieniądze, co o tym myślisz?", ["Jurek"], "Cześć Jurku,",
+                  "Prośba Mamy")
+        _, _, mailbox, conversation, _ = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
+        view = conversation.view()
+        self.assertNotEqual(view["tekst"], "Komu odpowiedzieć?")
+        self.assertEqual(texts(view["opcje"])[0], "Jurek")
+        conversation.answer(1)  # Jurek
+        conversation.answer(len(conversation.view()["opcje"]))  # To wszystko
+        conversation.answer(1)  # Wyślij
+        self.assertEqual(mailbox.mails[0][:2], ("jurek@example.com", "Prośba Mamy"))
+        self.assertNotIn("In-Reply-To", mailbox.headers[0])
+
+    def test_two_people_without_a_name_from_one_domain_both_get_the_reply(self):
+        kompan, client, mailbox = setup(said("Gotowe.", "OK", "Dalej",
+                                             message=("Odpisać?", "Przyjdę.", ["Mama"], "Cześć,")))
+        cc = dict(CC, Cc="a@firma.pl, b@firma.pl")
+        message = kompan.correspondence.receive(mail(headers=cc))
+        conversation = kompan.reply(message)
+        conversation.answer(2)  # Wszyscy
+        conversation.answer(1)  # Wyślij
+        self.assertIn("a@firma.pl", mailbox.headers[0]["Cc"])
+        self.assertIn("b@firma.pl", mailbox.headers[0]["Cc"])
+
     def test_nobody(self):
         answer = ("Odpisać?", "Przyjdę.", ["Mama"])
         _, _, mailbox, conversation, _ = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
