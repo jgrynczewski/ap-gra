@@ -13,10 +13,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from engine.screen import text_lines  # noqa: E402
 from kompan.poczta import (CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAITING, Checker, Inbox,  # noqa: E402
-                           attachments_text, html_text, no_reply, parse, parts, sender_confirmed, strip_quotes,
-                           title_of)
+                           attachments_text, html_text, mail_lines, no_reply, parse, parts, sender_confirmed,
+                           strip_quotes, title_of)
 from kompan.rozmowa import CZYTANIE, PRZEKAZ, PYTANIE, SEND, YES  # noqa: E402
 from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
                              POCZTA, REPLY, WRITE, pages, reminder)
@@ -126,7 +125,7 @@ class ReadingTest(unittest.TestCase):
         text = "\n\n".join(f"Akapit {n}. " + "Bardzo długie zdanie o niczym. " * 12 for n in range(5))
         pieces = parts(text)
         self.assertGreater(len(pieces), 2)
-        self.assertTrue(all(text_lines(piece) <= PART_LINES for piece in pieces))
+        self.assertTrue(all(mail_lines(piece) <= PART_LINES for piece in pieces))
         self.assertEqual(" ".join(" ".join(pieces).split()), " ".join(text.split()))
 
     def test_titles(self):
@@ -226,8 +225,16 @@ class CorrespondenceTest(unittest.TestCase):
                          " To odpowiedź na Twoją wiadomość z 23.11: „Jedno.”")
         long = reminder({"czas": day, "tresc": "słowo " * 80})
         self.assertTrue(long.endswith("...”"), long)
-        self.assertLessEqual(text_lines(long.split("„")[1]), 3)
+        self.assertLessEqual(mail_lines(long.split("„")[1].rstrip("”")), 3)
         self.assertIn("(link)", reminder({"czas": day, "tresc": "Zobacz https://example.com/x"}))
+
+    def test_a_long_mail_uses_the_whole_width_of_the_screen(self):
+        kompan, _, _ = setup()
+        body = "\n\n".join(("Zdanie o pogodzie i o tym, co u nas słychać w domu. " * 4).strip() for _ in range(6))
+        screens = pages(kompan.correspondence.receive(mail(body=body)))
+        self.assertEqual(len(screens), 3)  # 1250 characters; with game-width lines it took 6 screens
+        self.assertTrue(all(mail_lines(s) <= 10 for s in screens), [mail_lines(s) for s in screens])
+        self.assertIn("To dłuższa wiadomość, 3 części.", screens[0])
 
     def test_the_reminder_does_not_push_the_reply_off_the_screen(self):
         kompan, _, _ = setup()
@@ -237,7 +244,7 @@ class CorrespondenceTest(unittest.TestCase):
         reply = kompan.correspondence.receive(mail(subject="Re: Sobota", body="Odpowiedź " * 70,
                                                    reply_to="<ours@kompan>"))
         screens = pages(reply)
-        self.assertTrue(all(text_lines(s) <= 10 for s in screens), [text_lines(s) for s in screens])
+        self.assertTrue(all(mail_lines(s) <= 10 for s in screens), [mail_lines(s) for s in screens])
         self.assertIn("To odpowiedź na Twoją wiadomość", screens[0])
 
     def test_announcements_once_and_at_the_start(self):
