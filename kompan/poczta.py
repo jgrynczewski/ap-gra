@@ -266,7 +266,8 @@ def _field(block, name: str) -> str:
 def bounce(mail, address: str, references: list[str]) -> dict | None:
     """{"message_id", "adres", "status", "opoznienie", "powod"} of a delivery
     report (multipart/report with message/delivery-status, as Gmail sends
-    it; or a mail from mailer-daemon / postmaster); None - not a bounce.
+    it; or a mail from mailer-daemon / postmaster); None - not a bounce
+    (also a report that the mail was delivered).
     message_id - of the mail that did not reach: from the attached headers
     of the original, else the last of In-Reply-To / References."""
     local = re.sub(r"[-_.+]", "", address.rpartition("@")[0].lower())
@@ -289,6 +290,8 @@ def bounce(mail, address: str, references: list[str]) -> dict | None:
             original = str(inner.get("Message-ID", "") if hasattr(inner, "get") else "").strip()
     if not report and not any(name in local for name in BOUNCE_NAMES):
         return None
+    if action in ("delivered", "relayed", "expanded") or status.startswith("2."):
+        return None  # a delivery confirmation, not a bounce: an ordinary automatic mail
     if not original and references:
         original = references[-1]
     delayed = action == "delayed" or (not action and status.startswith("4."))

@@ -769,6 +769,14 @@ class BounceTest(unittest.TestCase):
         self.assertEqual(parse(bounce_mail("<ours@kompan>", attach=False))["zwrot"]["message_id"], "<ours@kompan>")
         # An ordinary mail is no bounce
         self.assertIsNone(parse(mail())["zwrot"])
+        # Nor is a report that the mail was delivered (or passed on)
+        for action in ("delivered", "relayed", "expanded"):
+            self.assertIsNone(parse(bounce_mail("<ours@kompan>", status="2.0.0", action=action))["zwrot"])
+        self.assertIsNone(parse(bounce_mail("<ours@kompan>", status="2.0.0", action=""))["zwrot"])
+
+    def test_a_delivery_report_does_not_mark_the_sent_one(self):
+        self.correspondence.receive(bounce_mail("<ours@kompan>", status="2.0.0", action="delivered"))
+        self.assertNotIn("nie_doszla", self.correspondence.get(self.sent["id"]))
 
     def test_the_sent_one_is_marked_and_the_bounce_told_simply(self):
         message = self.correspondence.receive(bounce_mail("<ours@kompan>"))
