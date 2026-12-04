@@ -18,8 +18,8 @@ from kompan.poczta import (CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAI
                            attachments_text, html_text, no_reply, parse, parts, sender_confirmed, strip_quotes,
                            title_of)
 from kompan.rozmowa import CZYTANIE, PRZEKAZ, PYTANIE, SEND, YES  # noqa: E402
-from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
-                             POCZTA, REPLY, WRITE, pages, reminder)
+from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, FORWARD, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
+                             POCZTA, REPLY, ROZMOWA, WRITE, announcement, names_short, pages, reminder)
 from test_kompan import Mailbox, make, said, texts  # noqa: E402
 
 try:
@@ -634,7 +634,207 @@ class ReplyTest(unittest.TestCase):
         self.assertEqual(kompan.correspondence.waiting()[0]["stan"], WAITING)
 
 
+CC = {"Cc": "Jurek K <jurek@example.com>, Piotr Nowak <piotr@example.org>, kompan@gmail.com, mama@example.com"}
+
+
+class EverybodyTest(unittest.TestCase):
+    """A mail to more people: who else got it, and a reply to only the sender or to everybody."""
+
+    def test_who_else_got_the_mail(self):
+        kompan, _, _ = setup()
+        message = kompan.correspondence.receive(mail(headers=CC))
+        # From the list by the address, else the name from the header; never Kompan or the sender
+        self.assertEqual(message["inni"], [{"imie": "Jurek", "email": "jurek@example.com"},
+                                           {"imie": "Piotr Nowak", "email": "piotr@example.org"}])
+        self.assertIn("Temat: Obiad. Dostali też: Jurek, Piotr Nowak.", pages(message)[0])
+        self.assertEqual(kompan.people.names(), ["Mama", "Jurek", "Sąsiad"])  # the list stays as it is
+
+    def test_many_names_are_shortened(self):
+        self.assertEqual(names_short(["A", "B", "C"]), "A, B, C")
+        self.assertEqual(names_short(["A", "B", "C", "D"]), "A, B i 2 inne osoby")
+        self.assertEqual(names_short(["A", "B", "C", "D", "E", "F", "G"]), "A, B i 5 innych osób")
+
+    def reply(self, *answers):
+        kompan, client, mailbox = setup(*answers)
+        message = kompan.correspondence.receive(mail(headers=CC))
+        conversation = kompan.reply(message)
+        return kompan, client, mailbox, conversation, message
+
+    def test_reply_to_everybody(self):
+        answer = ("Odpisać?", "Przyjdę w niedzielę.", ["Mama"], "Cześć Mamo,")
+        kompan, client, mailbox, conversation, message = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
+        self.assertIn("(Wiadomość dostali też: Jurek, Piotr Nowak.)", client.calls[0]["messages"][0]["content"][0]["text"])
+        view = conversation.view()
+        self.assertEqual(view["tekst"], "Komu odpowiedzieć?")
+        self.assertEqual(texts(view["opcje"]), ["Tylko: Mama", "Wszyscy: Mama, Jurek, Piotr Nowak", "Nikomu"])
+        conversation.answer(2)  # Wszyscy
+        view = conversation.view()
+        self.assertTrue(view["tekst"].startswith("Do: Mama, Jurek, Piotr Nowak.\n\nDzień dobry,"), view["tekst"])
+        conversation.answer(1)  # Wyślij
+        self.assertEqual(len(mailbox.mails), 1)  # one mail, one thread for all
+        self.assertEqual(mailbox.mails[0][:2], ("mama@example.com", "Re: Obiad"))
+        self.assertEqual(mailbox.headers[0]["Cc"], "jurek@example.com, piotr@example.org")
+        self.assertEqual(mailbox.headers[0]["In-Reply-To"], message["message_id"])
+        sent = kompan.correspondence.topic(message["temat_id"])[0]
+        self.assertTrue(pages(sent)[0].startswith("Twoja wiadomość do: Mama, Jurek, Piotr Nowak,"))
+        self.assertIn("Wiadomość wysłana do: Mama, Jurek, Piotr Nowak.", conversation.view()["tekst"])
+
+    def test_reply_only_to_the_sender(self):
+        answer = ("Odpisać?", "Przyjdę.", ["Mama"], "Cześć Mamo,")
+        _, _, mailbox, conversation, _ = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
+        conversation.answer(1)  # Tylko: Mama
+        view = conversation.view()
+        self.assertTrue(view["tekst"].startswith("Do: Mama.\n\nCześć Mamo,"), view["tekst"])
+        conversation.answer(1)  # Wyślij
+        self.assertEqual(mailbox.mails[0][0], "mama@example.com")
+        self.assertNotIn("Cc", mailbox.headers[0])
+
+    def test_the_ai_writing_to_everybody_puts_it_first(self):
+        answer = ("Odpisać?", "Przyjdę.", ["Mama", "Jurek", "Piotr Nowak"], "Cześć wszystkim,")
+        _, client, _, conversation, _ = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
+        self.assertEqual(len(client.calls), 1)  # names of the others are fine for the AI
+        self.assertEqual(texts(conversation.view()["opcje"])[0], "Wszyscy: Mama, Jurek, Piotr Nowak")
+        conversation.answer(1)
+        self.assertTrue(conversation.view()["tekst"].startswith("Do: Mama, Jurek, Piotr Nowak.\n\nCześć wszystkim,"))
+
+    def test_a_letter_only_to_someone_in_the_copy_is_a_new_message(self):
+        # Asking Jurek (on the list, got a copy) for advice must not go to the sender
+        answer = ("Zapytać Jurka?", "Mama prosi mnie o pieniądze, co o tym myślisz?", ["Jurek"], "Cześć Jurku,",
+                  "Prośba Mamy")
+        _, _, mailbox, conversation, _ = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
+        view = conversation.view()
+        self.assertNotEqual(view["tekst"], "Komu odpowiedzieć?")
+        self.assertEqual(texts(view["opcje"])[0], "Jurek")
+        conversation.answer(1)  # Jurek
+        conversation.answer(len(conversation.view()["opcje"]))  # To wszystko
+        conversation.answer(1)  # Wyślij
+        self.assertEqual(mailbox.mails[0][:2], ("jurek@example.com", "Prośba Mamy"))
+        self.assertNotIn("In-Reply-To", mailbox.headers[0])
+
+    def test_two_people_without_a_name_from_one_domain_both_get_the_reply(self):
+        kompan, client, mailbox = setup(said("Gotowe.", "OK", "Dalej",
+                                             message=("Odpisać?", "Przyjdę.", ["Mama"], "Cześć,")))
+        cc = dict(CC, Cc="a@firma.pl, b@firma.pl")
+        message = kompan.correspondence.receive(mail(headers=cc))
+        conversation = kompan.reply(message)
+        conversation.answer(2)  # Wszyscy
+        conversation.answer(1)  # Wyślij
+        self.assertIn("a@firma.pl", mailbox.headers[0]["Cc"])
+        self.assertIn("b@firma.pl", mailbox.headers[0]["Cc"])
+
+    def test_nobody(self):
+        answer = ("Odpisać?", "Przyjdę.", ["Mama"])
+        _, _, mailbox, conversation, _ = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
+        conversation.answer(3)  # Nikomu
+        self.assertEqual(mailbox.mails, [])
+
+
 @unittest.skipIf(TestClient is None, "no fastapi")
+def bounce_mail(original_id, status="5.7.1", action="failed", recipient="tomek@uczelnia.example",
+                attach=True):
+    """A delivery report like Gmail's: multipart/report with the reason and
+    the headers of the mail that did not reach."""
+    headers = ("--B\nContent-Type: text/rfc822-headers\n\n"
+               f"From: Radek <kompan@gmail.com>\nTo: {recipient}\nMessage-ID: {original_id}\n"
+               "Subject: Ogloszenie\n\n") if attach else ""
+    return (f"From: Mail Delivery Subsystem <mailer-daemon@googlemail.com>\nTo: kompan@gmail.com\n"
+            f"Subject: Delivery Status Notification (Failure)\n"
+            f"Message-ID: <bounce-{abs(hash((original_id, status, action)))}@mx.google.com>\n"
+            f"Date: Tue, 01 Dec 2026 18:41:00 +0000\nIn-Reply-To: {original_id}\nReferences: {original_id}\n"
+            "Auto-Submitted: auto-replied\nMIME-Version: 1.0\n"
+            'Content-Type: multipart/report; report-type=delivery-status; boundary="B"\n\n'
+            "--B\nContent-Type: text/plain; charset=utf-8\n\n"
+            f"Message rejected.\n\n554 {status} Message rejected as spam.\n\n"
+            "--B\nContent-Type: message/delivery-status\n\nReporting-MTA: dns; googlemail.com\n\n"
+            f"Final-Recipient: rfc822; {recipient}\nAction: {action}\nStatus: {status}\n"
+            f"Diagnostic-Code: smtp; 554 {status} rejected\n\n"
+            f"{headers}--B--\n").encode()
+
+
+class BounceTest(unittest.TestCase):
+    RECIPIENT = {"imie": "Tomek", "email": "tomek@uczelnia.example"}
+
+    def setUp(self):
+        self.kompan, self.client, _ = setup(said("Do kogo napisać?", "Jurek", "Mama"))
+        self.correspondence = self.kompan.correspondence
+        sent = self.correspondence.sent(self.RECIPIENT, "Ogłoszenie", "Szukam studenta do nauki gry na gitarze.",
+                                        "<ours@kompan>", "Ogłoszenie")
+        self.sent = self.correspondence.update(sent["id"], czas="2026-12-01T17:40:00+00:00")
+
+    def test_parse_the_report(self):
+        found = parse(bounce_mail("<ours@kompan>"))["zwrot"]
+        self.assertEqual(found, {"message_id": "<ours@kompan>", "adres": "tomek@uczelnia.example", "status": "5.7.1",
+                                 "opoznienie": False,
+                                 "powod": "Serwer odbiorcy uznał ją za spam albo ją zablokował."})
+        self.assertEqual(parse(bounce_mail("<ours@kompan>", status="5.1.1"))["zwrot"]["powod"],
+                         "Nie ma takiego adresu.")
+        self.assertEqual(parse(bounce_mail("<ours@kompan>", status="5.2.2"))["zwrot"]["powod"],
+                         "Skrzynka odbiorcy jest pełna.")
+        self.assertEqual(parse(bounce_mail("<ours@kompan>", status="5.4.4"))["zwrot"]["powod"],
+                         "Serwer odbiorcy ją odrzucił.")
+        self.assertTrue(parse(bounce_mail("<ours@kompan>", status="4.4.1", action="delayed"))["zwrot"]["opoznienie"])
+        # Without the attached headers: the original from References
+        self.assertEqual(parse(bounce_mail("<ours@kompan>", attach=False))["zwrot"]["message_id"], "<ours@kompan>")
+        # An ordinary mail is no bounce
+        self.assertIsNone(parse(mail())["zwrot"])
+        # Nor is a report that the mail was delivered (or passed on)
+        for action in ("delivered", "relayed", "expanded"):
+            self.assertIsNone(parse(bounce_mail("<ours@kompan>", status="2.0.0", action=action))["zwrot"])
+        self.assertIsNone(parse(bounce_mail("<ours@kompan>", status="2.0.0", action=""))["zwrot"])
+
+    def test_a_delivery_report_does_not_mark_the_sent_one(self):
+        self.correspondence.receive(bounce_mail("<ours@kompan>", status="2.0.0", action="delivered"))
+        self.assertNotIn("nie_doszla", self.correspondence.get(self.sent["id"]))
+
+    def test_the_sent_one_is_marked_and_the_bounce_told_simply(self):
+        message = self.correspondence.receive(bounce_mail("<ours@kompan>"))
+        self.assertEqual((message["osoba"], message["temat_id"]), ("Tomek", self.sent["temat_id"]))
+        sent = self.correspondence.get(self.sent["id"])
+        self.assertEqual(sent["nie_doszla"]["powod"], "Serwer odbiorcy uznał ją za spam albo ją zablokował.")
+        [first] = pages(message)
+        self.assertEqual(first, "Twoja wiadomość do: Tomek, 01.12, 18:40, nie doszła. Serwer odbiorcy uznał ją za "
+                                "spam albo ją zablokował. Ta wiadomość: „Szukam studenta do nauki gry na gitarze.”")
+        self.assertNotIn("Message rejected", first)  # the server's text is not read out
+        self.assertIn("Nie doszła: Serwer odbiorcy", pages(sent)[0])
+        # Announcements: not "Pisze Tomek"
+        self.assertEqual(self.correspondence.announcements(False),
+                         ["Twoja wiadomość do: Tomek nie doszła. Więcej w Kompanie."])
+        self.assertEqual(announcement(["Poczta"], 1, message), "Twoja wiadomość do: Tomek nie doszła.")
+        self.assertEqual(self.correspondence.announcements(True), ["W Kompanie czekają wiadomości od: Poczta."])
+
+    def test_ask_someone_to_pass_it_on(self):
+        message = self.correspondence.receive(bounce_mail("<ours@kompan>"))
+        box = self.kompan.mailbox
+        view = box.start("nowe")
+        self.assertEqual(view["opcje"], [FORWARD, AGAIN, LATER, NO_REPLY])
+        view = box.answer(1)
+        self.assertEqual(view["status"], ROZMOWA)
+        opening = self.client.calls[0]["messages"][0]["content"][0]["text"]
+        self.assertIn("Wiadomość tej osoby do: Tomek nie doszła (Serwer odbiorcy uznał ją za spam", opening)
+        self.assertIn("«Szukam studenta do nauki gry na gitarze.»", opening)
+        conversation = self.kompan.get(view["rozmowa"])
+        self.assertIsNone(conversation.reply_to)  # a new letter, not a reply to the mail server
+        self.assertEqual(self.correspondence.get(message["id"])["stan"], CLOSED)
+        # Browsing later: the same choice, no Odpisz
+        box.start("lista")
+        view = box.answer(1)  # Tomek - one topic: the bounce (the newest)
+        self.assertIn(FORWARD, view["opcje"])
+        self.assertNotIn(WRITE, view["opcje"])
+
+    def test_only_delayed_the_sent_one_stays(self):
+        message = self.correspondence.receive(bounce_mail("<ours@kompan>", status="4.4.1", action="delayed"))
+        self.assertNotIn("nie_doszla", self.correspondence.get(self.sent["id"]))
+        self.assertIn("jeszcze nie doszła. Poczta spróbuje wysłać ją jeszcze raz", pages(message)[0])
+        self.assertEqual(self.kompan.mailbox.start("nowe")["opcje"], [AGAIN, LATER, NO_REPLY])
+
+    def test_no_matching_sent_one_an_ordinary_automatic_mail(self):
+        message = self.correspondence.receive(bounce_mail("<other@kompan>"))
+        self.assertNotIn("zwrot", message)
+        self.assertTrue(message["bez_odpowiedzi"])
+        self.assertNotIn("nie_doszla", self.correspondence.get(self.sent["id"]))
+        self.assertTrue(pages(message)[0].startswith("Pisze Mail Delivery Subsystem"))
+
+
 class ApiTest(unittest.TestCase):
     def setUp(self):
         self.kompan, _, _ = setup(said("Co odpowiesz?", "Przyjdę", "Nie"))
