@@ -23,13 +23,13 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from engine.log import Log
-from engine.screen import text_lines
+from engine.screen import MAX_LINES, text_lines
 from kreator.ai import AI, AIError
 from kreator.rozmowa import audio_of, new_id
 
 from .koszty import Costs
 from .notatki import GUESS, MAX_NEW, NOTE_CHARS, REVIEW_MAX, USER, Notes
-from .poczta import CLOSED, FROM, TO, WAITING as MAIL_WAITING, Checker, Correspondence
+from .poczta import CLOSED, FROM, TO, WAITING as MAIL_WAITING, Checker, Correspondence, parts
 from .skrzynka import LATER, NEXT, NO_REPLY, REPLY, CLOSED_TEXT, TEXTS as MAIL_TEXTS, Mailbox, Reader, pages
 from .wiadomosci import SENT, Outbox, People
 
@@ -58,8 +58,10 @@ SCHEMA = {
             "powitanie": {"type": "string"},
             "tresc": {"type": "string"},
             "temat": {"type": "string"},
-            "dla": {"type": "array", "items": {"type": "string"}}},
-            "required": ["pytanie", "powitanie", "tresc", "temat", "dla"],
+            "dla": {"type": "array", "items": {"type": "string"}},
+            # A poem (or song lyrics): longer, verse under verse, shown in parts
+            "wiersz": {"type": "boolean"}},
+            "required": ["pytanie", "powitanie", "tresc", "temat", "dla", "wiersz"],
             "additionalProperties": False},
     },
     "required": ["wypowiedz", "opcje", "tytul_rozmowy", "zapamietaj", "pora_na_przeglad", "pora_na_wiadomosc",
@@ -120,6 +122,10 @@ GOOD, WRONG, REST_GOOD = "Dobrze", "To nieprawda, usuń", "Reszta jest dobra"
 # The message with its greeting must fit the screen with the recipients and "Wysłać?"
 MESSAGE_CHARS, GREETING_CHARS = 220, 40
 SUBJECT_CHARS = 60  # the prompt asks for 40
+# A poem goes whole, in one mail, verse under verse; the confirmation shows it
+# in parts with Dalej (like a message being read), "Wysłać?" on the last one
+POEM_CHARS = 2000
+POEM_LINES = MAX_LINES  # one screen of it: the full text area, at most 3 buttons below
 ALREADY_SENT = ("pole przekaz.tresc: ta wiadomość już wyszła w tej rozmowie; "
                 "ułóż nową z tym, co ta osoba wybrała teraz")
 # When the people chosen are not the ones the AI greeted ("Cześć Mamo," to Mama and Jurek)
@@ -263,8 +269,13 @@ def problems(answer: dict, people: list[str] = (), sent: list[str] = ()) -> list
         ask = proposal["pytanie"].strip()
         if not ask or text_lines(ask) > ASK_LINES or ask.count("?") != 1:
             found.append("pole przekaz.pytanie: jedno krótkie pytanie, na przykład „… Przekazać to komuś?”")
-        if len(proposal["tresc"].strip()) > MESSAGE_CHARS:
-            found.append(f"pole przekaz.tresc: najwyżej {MESSAGE_CHARS} znaków")
+        poem = bool(proposal.get("wiersz"))
+        limit = POEM_CHARS if poem else MESSAGE_CHARS
+        if len(proposal["tresc"].strip()) > limit:
+            found.append(f"pole przekaz.tresc: najwyżej {limit} znaków")
+        if poem and "\n" not in proposal["tresc"].strip():
+            found.append("pole przekaz.tresc: wiersz wers pod wersem - każdy wers w osobnej linii, "
+                         "zwrotki oddzielone pustą linią")
         if len(proposal.get("powitanie", "").strip()) > GREETING_CHARS:
             found.append(f"pole przekaz.powitanie: najwyżej {GREETING_CHARS} znaków")
         if len(proposal.get("temat", "").strip()) > SUBJECT_CHARS:
@@ -649,7 +660,8 @@ class Conversation:
                                     "powitanie": proposal.get("powitanie", "").strip(),
                                     "tresc": proposal["tresc"].strip(),
                                     "temat": proposal.get("temat", "").strip(),
-                                    "dla": [name.strip() for name in proposal["dla"]]}}
+                                    "dla": [name.strip() for name in proposal["dla"]],
+                                    "wiersz": bool(proposal.get("wiersz"))}}
             self.log.write("odpowiedz_ai_odrzucona", proba=attempt, problemy=found)
             messages = messages + [
                 {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
@@ -770,14 +782,16 @@ class Conversation:
             name = self.reply_to["osoba"]
             return {"etap": "potwierdz", "pytanie": proposal["pytanie"], "tresc": proposal["tresc"],
                     "powitanie": proposal.get("powitanie", ""), "dla": [name], "dla_modelu": proposal["dla"],
-                    "kandydaci": [name], "odbiorcy": [name], "strona": 0, "odpowiedz": True}
+                    "kandydaci": [name], "odbiorcy": [name], "strona": 0, "odpowiedz": True,
+                    "wiersz": bool(proposal.get("wiersz"))}
         if not (people and proposal["tresc"]):
             return None
         first = [name for name in dict.fromkeys(proposal["dla"]) if name in people]
         candidates = first + [name for name in people if name not in first]
         flow = {"etap": "kto", "pytanie": proposal["pytanie"], "tresc": proposal["tresc"],
                 "powitanie": proposal.get("powitanie", ""), "temat": proposal.get("temat", ""), "dla": first,
-                "dla_modelu": proposal["dla"], "kandydaci": candidates, "odbiorcy": [], "strona": 0}
+                "dla_modelu": proposal["dla"], "kandydaci": candidates, "odbiorcy": [], "strona": 0,
+                "wiersz": bool(proposal.get("wiersz"))}
         again = [name for name in self.fix_for if name in people]
         if again:  # after Popraw - the same people, straight to the confirmation
             flow.update(etap="potwierdz", odbiorcy=again)
@@ -792,18 +806,24 @@ class Conversation:
             greeting = COMMON_GREETING
         return f"{greeting}{between}{flow['tresc']}" if greeting else flow["tresc"]
 
-    def _confirmation(self, flow: dict) -> str:
-        return message_text(flow["odbiorcy"], self._letter(flow, " "))
+    def _confirmation(self, flow: dict) -> list[str]:
+        """The screens of the confirmation: one for a message, for a poem as
+        many as needed (verses kept, "Wysłać?" on the last one)."""
+        if not flow.get("wiersz"):
+            return [message_text(flow["odbiorcy"], self._letter(flow, " "))]
+        return parts(message_text(flow["odbiorcy"], self._letter(flow)), POEM_LINES, verses=True)
 
     def _proposal_texts(self, flow: dict) -> list[str]:
         if flow["etap"] == "potwierdz":
-            return [self._confirmation(flow)]
+            return self._confirmation(flow)
         return [flow["pytanie"], *flow["kandydaci"]]
 
     def _message_screen(self) -> tuple[str, list[str]]:
         flow = self.message
         if flow["etap"] == "potwierdz":
-            return self._confirmation(flow), [SEND, FIX, DONT_SEND]
+            screens = self._confirmation(flow)
+            part = min(flow.get("czesc", 0), len(screens) - 1)
+            return screens[part], [NEXT] if part < len(screens) - 1 else [SEND, FIX, DONT_SEND]
         if flow["etap"] == "wynik":  # without "tekst" only after a restart in the middle
             return flow.get("tekst") or self._send_result(flow), [NEXT]
         rest =[name for name in flow["kandydaci"] if name not in flow["odbiorcy"]]
@@ -824,6 +844,12 @@ class Conversation:
             info = (SENT_INFO.format(", ".join(sent)) if sent else "") + \
                 (NOT_YET_INFO.format(", ".join(waiting)) if waiting else "")
             return self._message_end(info, "wyslij")
+        if flow["etap"] == "potwierdz" and chosen == NEXT:  # the next part of a poem
+            screens = self._confirmation(flow)
+            flow["czesc"] = min(flow.get("czesc", 0) + 1, len(screens) - 1)
+            self._shown()
+            self._save()
+            return screens[flow["czesc"]]
         if chosen == SEND:
             letter = self._letter(flow)
             queued = self._send(flow)
@@ -851,9 +877,10 @@ class Conversation:
             flow["strona"] = 0
             rest = [name for name in flow["kandydaci"] if name not in flow["odbiorcy"]]
             flow["etap"] = "jeszcze" if rest else "potwierdz"
+        flow["czesc"] = 0
         self._shown()
         self._save()
-        return self._confirmation(flow) if flow["etap"] == "potwierdz" else ""
+        return self._confirmation(flow)[0] if flow["etap"] == "potwierdz" else ""
 
     def _send(self, flow: dict) -> list[dict]:
         """Wyślij: to the outbox, and to the correspondence (the topic shows it)."""

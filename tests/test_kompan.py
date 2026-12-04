@@ -22,10 +22,11 @@ os.environ["AP_KOMPAN_POMOC"] = ""
 from kompan.koszty import Costs, cost  # noqa: E402
 from kompan.notatki import GUESS, POSTPONE, REVIEW_AT, USER  # noqa: E402
 from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX, FIXED, GOOD,  # noqa: E402
-                            INNE_PROPOZYCJE, LIMIT, MORE_PEOPLE, MYSLI, NOBODY, NOT_NOW, PRZEGLAD,
+                            INNE_PROPOZYCJE, LIMIT, MORE_PEOPLE, MYSLI, NOBODY, NOT_NOW, POEM_LINES, PRZEGLAD,
                             PRZEKAZ, PYTANIE, REST_GOOD, SEND, SOMETHING_WRONG, THATS_ALL, WINDOW_KEEP,
                             WINDOW_MAX, WRONG, ZMIEN_TEMAT, ConversationError, Kompan, problems,
                             review_text, stamp)
+from engine.screen import text_lines  # noqa: E402
 from kompan.wiadomosci import SENT, WAITING, Gmail, People  # noqa: E402
 from kreator.ai import AI  # noqa: E402
 from test_kreator import FakeClient, response  # noqa: E402
@@ -38,14 +39,15 @@ except ImportError:
     TestClient = None
 
 
-def said(text, *options, title="Mecz", notes=(), review=False, message=None, mail=False):
-    """message: (question, text, [names][, greeting[, subject]]) - a proposal to pass something on."""
+def said(text, *options, title="Mecz", notes=(), review=False, message=None, mail=False, poem=False):
+    """message: (question, text, [names][, greeting[, subject]]) - a proposal to pass something on;
+    poem - the proposal is a poem."""
     ask, body, names, *rest = message or ("", "", [])
     greeting, subject = (list(rest) + ["", ""])[:2]
     return {"wypowiedz": text, "opcje": list(options), "tytul_rozmowy": title,
             "zapamietaj": [{"tekst": t, "skad": s} for t, s in notes], "pora_na_przeglad": review,
             "pora_na_wiadomosc": mail, "przekaz": {"pytanie": ask, "powitanie": greeting, "tresc": body,
-                                                     "temat": subject, "dla": list(names)}}
+                                                     "temat": subject, "dla": list(names), "wiersz": poem}}
 
 
 A1 = said("Cześć. Oglądałeś wczoraj mecz?", "Tak, cały", "Tylko końcówkę", "Nie")
@@ -208,6 +210,14 @@ class ProblemsTest(unittest.TestCase):
         ]
         for case in cases:
             self.assertTrue(problems(case), case)
+
+    def test_a_poem_may_be_longer_but_keeps_its_verses(self):
+        def poem(text, is_poem=True):
+            return said("Co?", "A", "B", message=("Wysłać wiersz?", text, ["Mama"]), poem=is_poem)
+        self.assertEqual(problems(poem(POEM), ["Mama"]), [])
+        self.assertTrue(problems(poem(POEM, is_poem=False), ["Mama"]))  # a usual message stays short
+        self.assertTrue(problems(poem(" ".join(POEM.split())), ["Mama"]))  # verses glued together
+        self.assertTrue(problems(poem("\n".join([STANZA] * 12)), ["Mama"]))  # over 2000 characters
 
 
 class WhatTheAIKnowsTest(unittest.TestCase):
@@ -532,6 +542,10 @@ class Mailbox:
 PEOPLE = ["Jurek", "Mama", "Tata"]
 LEKI = ("To ważna sprawa. Przekazać komuś, że leki dostajesz za późno?",
         "Radek mówi, że leki dostaje z dużym opóźnieniem.", ["Mama"])
+# A poem of 4 stanzas, 6 verses each - much more than 220 characters and one screen
+STANZA = "\n".join(f"Wers {n} o jesieni, deszczu i liściach za oknem" for n in range(1, 7))
+POEM = "\n\n".join([STANZA] * 4)
+WIERSZ = ("Wysłać ten wiersz komuś?", POEM, ["Mama"], "Cześć Mamo,", "Wiersz o jesieni")
 
 
 def people(data, *names, user="Radek"):
@@ -571,12 +585,12 @@ class PeopleTest(unittest.TestCase):
 
 
 class MessagesTest(unittest.TestCase):
-    def flow(self, *after, names=PEOPLE, message=LEKI):
+    def flow(self, *after, names=PEOPLE, message=LEKI, poem=False):
         """The AI's first answer proposes passing something on."""
         mailbox = Mailbox()
         data = Path(tempfile.mkdtemp())
         people(data, *names)
-        kompan, client = make(said("Coś jeszcze?", "Tak", "Nie", message=message), *after,
+        kompan, client = make(said("Coś jeszcze?", "Tak", "Nie", message=message, poem=poem), *after,
                               data=data, send=mailbox)
         return kompan, client, mailbox, kompan.new()
 
@@ -688,6 +702,31 @@ class MessagesTest(unittest.TestCase):
         conversation.answer(1)
         self.assertEqual(mailbox.mails, [])
         self.assertIn("Nic nie zostało wysłane", client.calls[1]["messages"][-1]["content"][0]["text"])
+
+    def test_a_poem_goes_whole_in_one_mail_verse_under_verse(self):
+        _, _, mailbox, conversation = self.flow(A2, names=["Mama"], message=WIERSZ, poem=True)
+        conversation.answer(1)  # Mama - the only one, straight to the confirmation
+        view = conversation.view()
+        self.assertTrue(view["tekst"].startswith("Do: Mama.\n\nCześć Mamo,\n\nWers 1"), view["tekst"])
+        screens = [view["tekst"]]
+        while texts(view["opcje"]) == ["Dalej"]:
+            conversation.answer(1)  # Dalej
+            view = conversation.view()
+            screens.append(view["tekst"])
+        self.assertGreater(len(screens), 2)
+        self.assertEqual(texts(view["opcje"]), [SEND, FIX, DONT_SEND])
+        self.assertTrue(screens[-1].endswith("\n\nWysłać?"))
+        self.assertTrue(all(text_lines(screen) <= POEM_LINES for screen in screens))
+        self.assertIn("Wers 6", screens[-1])  # "Wysłać?" with the end of the poem, not alone
+        # Every verse whole, in its own line, on some screen
+        lines = [line for screen in screens for line in screen.split("\n")]
+        for verse in STANZA.split("\n"):
+            self.assertEqual(lines.count(verse), 4)
+        self.assertEqual(mailbox.mails, [])
+        conversation.answer(1)  # Wyślij
+        [(to, subject, body)] = mailbox.mails  # one mail, not a few
+        self.assertEqual(subject, "Wiersz o jesieni")
+        self.assertTrue(body.startswith("Cześć Mamo,\n\n" + POEM + "\n\nRadek"), body)
 
     def test_the_only_person_goes_straight_to_the_confirmation(self):
         _, _, _, conversation = self.flow(names=["Mama"])

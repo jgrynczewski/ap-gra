@@ -155,12 +155,23 @@ def readable(text: str) -> str:
     return LINK.sub("(link)", text)
 
 
-def parts(text: str, lines: int = PART_LINES) -> list[str]:
+def parts(text: str, lines: int = PART_LINES, verses: bool = False) -> list[str]:
     """The text in parts that fit the screen, cut at paragraphs, then
-    sentences, then words."""
+    sentences, then words. verses - a poem: a long stanza is cut between
+    its lines, never inside one, so the verses stay as they are."""
     def pieces(paragraph: str) -> list[str]:
         if text_lines(paragraph) <= lines:
             return [paragraph]
+        if verses and "\n" in paragraph:
+            out, current = [], ""
+            for line in paragraph.split("\n"):
+                candidate = f"{current}\n{line}" if current else line
+                if current and text_lines(candidate) > lines:
+                    out.append(current)
+                    current = line
+                else:
+                    current = candidate
+            return out + ([current] if current else [])
         sentences = re.split(r"(?<=[.!?])\s+", paragraph)
         if len(sentences) == 1:
             words, out, current = paragraph.split(), [], ""
