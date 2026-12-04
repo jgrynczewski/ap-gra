@@ -1,6 +1,7 @@
 """Kompan (kompan/) with a fake AI - no internet, no key, no cost. The AI work
 runs synchronously, so a test reads the state right after an answer."""
 
+import email.utils
 import json
 import os
 import sys
@@ -22,10 +23,11 @@ os.environ["AP_KOMPAN_POMOC"] = ""
 from kompan.koszty import Costs, cost  # noqa: E402
 from kompan.notatki import GUESS, POSTPONE, REVIEW_AT, USER  # noqa: E402
 from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX, FIXED, GOOD,  # noqa: E402
-                            INNE_PROPOZYCJE, LIMIT, MORE_PEOPLE, MYSLI, NOBODY, NOT_NOW, PRZEGLAD,
+                            INNE_PROPOZYCJE, LIMIT, MORE_PEOPLE, MYSLI, NOBODY, NOT_NOW, POEM_LINES, PRZEGLAD,
                             PRZEKAZ, PYTANIE, REST_GOOD, SEND, SOMETHING_WRONG, THATS_ALL, WINDOW_KEEP,
                             WINDOW_MAX, WRONG, ZMIEN_TEMAT, ConversationError, Kompan, private_word,
                             problems, review_text, stamp)
+from kompan.poczta import mail_lines  # noqa: E402
 from kompan.wiadomosci import SENT, WAITING, Gmail, People  # noqa: E402
 from kreator.ai import AI  # noqa: E402
 from test_kreator import FakeClient, response  # noqa: E402
@@ -38,15 +40,16 @@ except ImportError:
     TestClient = None
 
 
-def said(text, *options, title="Mecz", notes=(), review=False, message=None, mail=False, search=("", "")):
+def said(text, *options, title="Mecz", notes=(), review=False, message=None, mail=False, poem=False,
+         search=("", "")):
     """message: (question, text, [names][, greeting[, subject]]) - a proposal to pass something on;
-    search: (option, query) - a proposal to look something up."""
+    poem - the proposal is a poem; search: (option, query) - a proposal to look something up."""
     ask, body, names, *rest = message or ("", "", [])
     greeting, subject = (list(rest) + ["", ""])[:2]
     return {"wypowiedz": text, "opcje": list(options), "tytul_rozmowy": title,
             "zapamietaj": [{"tekst": t, "skad": s} for t, s in notes], "pora_na_przeglad": review,
             "pora_na_wiadomosc": mail, "przekaz": {"pytanie": ask, "powitanie": greeting, "tresc": body,
-                                                     "temat": subject, "dla": list(names)},
+                                                     "temat": subject, "dla": list(names), "wiersz": poem},
             "szukaj": {"opcja": search[0], "zapytanie": search[1]}}
 
 
@@ -210,6 +213,14 @@ class ProblemsTest(unittest.TestCase):
         ]
         for case in cases:
             self.assertTrue(problems(case), case)
+
+    def test_a_poem_may_be_longer_but_keeps_its_verses(self):
+        def poem(text, is_poem=True):
+            return said("Co?", "A", "B", message=("Wysłać wiersz?", text, ["Mama"]), poem=is_poem)
+        self.assertEqual(problems(poem(POEM), ["Mama"]), [])
+        self.assertTrue(problems(poem(POEM, is_poem=False), ["Mama"]))  # a usual message stays short
+        self.assertTrue(problems(poem(" ".join(POEM.split())), ["Mama"]))  # verses glued together
+        self.assertTrue(problems(poem("\n".join([STANZA] * 12)), ["Mama"]))  # over 2000 characters
 
 
 class WhatTheAIKnowsTest(unittest.TestCase):
@@ -519,6 +530,8 @@ class MemoryTest(unittest.TestCase):
 class Mailbox:
     """A fake Gmail: remembers the mails; can be switched off (no internet)."""
 
+    user = "kompan@gmail.com"  # Kompan's address (Gmail.user)
+
     def __init__(self):
         self.mails = []
         self.headers = []
@@ -534,6 +547,10 @@ class Mailbox:
 PEOPLE = ["Jurek", "Mama", "Tata"]
 LEKI = ("To ważna sprawa. Przekazać komuś, że leki dostajesz za późno?",
         "Radek mówi, że leki dostaje z dużym opóźnieniem.", ["Mama"])
+# A poem of 4 stanzas, 6 verses each - much more than 220 characters and one screen
+STANZA = "\n".join(f"Wers {n} o jesieni, deszczu i liściach za oknem" for n in range(1, 7))
+POEM = "\n\n".join([STANZA] * 4)
+WIERSZ = ("Wysłać ten wiersz komuś?", POEM, ["Mama"], "Cześć Mamo,", "Wiersz o jesieni")
 
 
 def people(data, *names, user="Radek"):
@@ -573,12 +590,12 @@ class PeopleTest(unittest.TestCase):
 
 
 class MessagesTest(unittest.TestCase):
-    def flow(self, *after, names=PEOPLE, message=LEKI):
+    def flow(self, *after, names=PEOPLE, message=LEKI, poem=False):
         """The AI's first answer proposes passing something on."""
         mailbox = Mailbox()
         data = Path(tempfile.mkdtemp())
         people(data, *names)
-        kompan, client = make(said("Coś jeszcze?", "Tak", "Nie", message=message), *after,
+        kompan, client = make(said("Coś jeszcze?", "Tak", "Nie", message=message, poem=poem), *after,
                               data=data, send=mailbox)
         return kompan, client, mailbox, kompan.new()
 
@@ -690,6 +707,31 @@ class MessagesTest(unittest.TestCase):
         conversation.answer(1)
         self.assertEqual(mailbox.mails, [])
         self.assertIn("Nic nie zostało wysłane", client.calls[1]["messages"][-1]["content"][0]["text"])
+
+    def test_a_poem_goes_whole_in_one_mail_verse_under_verse(self):
+        _, _, mailbox, conversation = self.flow(A2, names=["Mama"], message=WIERSZ, poem=True)
+        conversation.answer(1)  # Mama - the only one, straight to the confirmation
+        view = conversation.view()
+        self.assertTrue(view["tekst"].startswith("Do: Mama.\n\nCześć Mamo,\n\nWers 1"), view["tekst"])
+        screens = [view["tekst"]]
+        while texts(view["opcje"]) == ["Dalej"]:
+            conversation.answer(1)  # Dalej
+            view = conversation.view()
+            screens.append(view["tekst"])
+        self.assertGreater(len(screens), 2)
+        self.assertEqual(texts(view["opcje"]), [SEND, FIX, DONT_SEND])
+        self.assertTrue(screens[-1].endswith("\n\nWysłać?"))
+        self.assertTrue(all(mail_lines(screen) <= POEM_LINES for screen in screens))
+        self.assertIn("Wers 6", screens[-1])  # "Wysłać?" with the end of the poem, not alone
+        # Every verse whole, in its own line, on some screen
+        lines = [line for screen in screens for line in screen.split("\n")]
+        for verse in STANZA.split("\n"):
+            self.assertEqual(lines.count(verse), 4)
+        self.assertEqual(mailbox.mails, [])
+        conversation.answer(1)  # Wyślij
+        [(to, subject, body)] = mailbox.mails  # one mail, not a few
+        self.assertEqual(subject, "Wiersz o jesieni")
+        self.assertTrue(body.startswith("Cześć Mamo,\n\n" + POEM + "\n\nRadek"), body)
 
     def test_the_only_person_goes_straight_to_the_confirmation(self):
         _, _, _, conversation = self.flow(names=["Mama"])
@@ -854,6 +896,36 @@ class MessagesTest(unittest.TestCase):
                                                {"Od": "Radek Nowak", "Message-ID": "<1@x>"})
         self.assertEqual(sent[2][0], 'Radek Nowak <kompan@gmail.com>')
         self.assertFalse(Gmail("", "").configured())
+
+    def test_gmail_mail_has_a_date(self):
+        mails = []
+
+        class FakeSMTP:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def login(self, user, password):
+                pass
+
+            def send_message(self, mail):
+                mails.append(mail)
+
+        with mock.patch("kompan.wiadomosci.smtplib.SMTP_SSL", FakeSMTP):
+            Gmail("kompan@gmail.com", "haslo")("mama@example.com", "Temat", "Treść", {"Message-ID": "<1@x>"})
+            Gmail("kompan@gmail.com", "haslo")("mama@example.com", "Temat", "Treść",
+                                               {"Date": "Thu, 03 Dec 2026 20:00:00 +0100"})
+        mail = mails[0]
+        for header in ("Date", "From", "To", "Subject", "Message-ID"):
+            self.assertTrue(mail[header], header)
+        self.assertIsNotNone(email.utils.parsedate_to_datetime(mail["Date"]).tzinfo)
+        # A date given by the caller is kept, never a second one
+        self.assertEqual(mails[1].get_all("Date"), ["Thu, 03 Dec 2026 20:00:00 +0100"])
 
     def test_bad_osoby_json(self):
         data = Path(tempfile.mkdtemp())

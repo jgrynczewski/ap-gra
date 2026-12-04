@@ -24,7 +24,7 @@ from kreator.rozmowa import audio_of
 
 from .notatki import GUESS
 from .rozmowa import INTERFACE, RETURN_LABEL, ConversationError, Conversation, Kompan
-from .poczta import Inbox
+from .poczta import Inbox, writer
 from .skrzynka import MAIL_BUTTON, POCZTA, ROZMOWA, announcement
 from .wiadomosci import Gmail
 
@@ -141,7 +141,7 @@ def health() -> dict:
             "wiadomosci_czekaja": len(kompan.outbox.waiting()),
             # Incoming (stage 5): who wrote new ones (the announcement at the entry), how
             # many wait for an answer (WIADOMOŚCI (n)), whether there is any correspondence
-            "poczta_nowe": list(dict.fromkeys(m["osoba"] for m in kompan.correspondence.new())),
+            "poczta_nowe": list(dict.fromkeys(writer(m) for m in kompan.correspondence.new())),
             "poczta_czeka": len(kompan.correspondence.waiting()),
             "poczta_jest": bool(kompan.correspondence.people_list()),
             # Ready texts with recordings: the announcement at the entry and the WIADOMOŚCI button
@@ -150,9 +150,9 @@ def health() -> dict:
 
 def _mail_entry(kompan) -> dict:
     new = kompan.correspondence.new()
-    names = list(dict.fromkeys(m["osoba"] for m in new))
+    names = list(dict.fromkeys(writer(m) for m in new))
     waiting = len(kompan.correspondence.waiting())
-    news = (announcement(names, len(new)) if names else "")
+    news = (announcement(names, len(new), new[0] if new[0].get("zwrot") else None) if names else "")
     button = ((f"{MAIL_BUTTON} ({waiting})" if waiting else MAIL_BUTTON)
               if kompan.correspondence.people_list() else "")
     kompan.record_texts([news, button])

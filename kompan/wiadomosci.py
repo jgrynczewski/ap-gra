@@ -30,7 +30,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from email.message import EmailMessage
-from email.utils import formataddr, make_msgid
+from email.utils import formataddr, formatdate, make_msgid
 from pathlib import Path
 from typing import Callable
 
@@ -173,6 +173,9 @@ class Gmail:
         mail["To"], mail["Subject"] = to, subject
         for header, value in headers.items():  # Message-ID, In-Reply-To, References
             mail[header] = value
+        if "Date" not in mail:
+            # Without a date a mail looks more like spam (ablelab-plany#25)
+            mail["Date"] = formatdate(localtime=True)
         mail.set_content(body)
         with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT) as smtp:
             smtp.login(self.user, self.password)
@@ -211,9 +214,10 @@ class Outbox:
             _write_json(self.dir / f"{message['id']}.json", message)
 
     def add(self, user: str, people: list[dict], text: str, conversation: str, title: str = "",
-            reply: dict | None = None, proposal: str = "") -> list[dict]:
+            reply: dict | None = None, proposal: str = "", copy: list[dict] = ()) -> list[dict]:
         """reply: {"temat_maila", "message_id", "odnosniki"} of the message answered;
-        proposal: the AI's text without the greeting (sent_proposals)."""
+        proposal: the AI's text without the greeting (sent_proposals);
+        copy: [{"imie", "email"}] - in Cc of the mail (a reply to everybody)."""
         added = []
         for n, person in enumerate(people):
             subject, body = mail_text(user, text, title, (reply or {}).get("temat_maila", ""))
@@ -222,7 +226,10 @@ class Outbox:
             if reply and reply.get("message_id"):
                 headers["In-Reply-To"] = reply["message_id"]
                 headers["References"] = " ".join([*reply.get("odnosniki", []), reply["message_id"]])
-            message = {"id": f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}-{n}", "do": person["imie"],
+            if copy:
+                headers["Cc"] = ", ".join(other["email"] for other in copy)
+            names = [person["imie"], *[other["imie"] for other in copy]]
+            message = {"id": f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}-{n}", "do": ", ".join(names),
                        "email": person["email"], "temat": subject, "tresc": body, "naglowki": headers,
                        "message_id": message_id, "stan": WAITING,
                        "proby": 0, "blad": "", "zgloszono": "", "rozmowa": conversation, "propozycja": proposal,
