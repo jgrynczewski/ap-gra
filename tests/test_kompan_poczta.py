@@ -129,6 +129,14 @@ class ReadingTest(unittest.TestCase):
         self.assertTrue(all(text_lines(piece) <= PART_LINES for piece in pieces))
         self.assertEqual(" ".join(" ".join(pieces).split()), " ".join(text.split()))
 
+    def test_poem_parts_keep_the_verses(self):
+        stanza = "\n".join(f"Wers {n} o jesieni, deszczu i liściach za oknem" for n in range(1, 13))
+        pieces = parts(f"{stanza}\n\n{stanza}", 7, verses=True)
+        self.assertGreater(len(pieces), 2)
+        self.assertTrue(all(text_lines(piece) <= 7 for piece in pieces))
+        lines = [line for piece in pieces for line in piece.split("\n") if line]
+        self.assertEqual(lines, stanza.split("\n") * 2)  # cut between verses, never inside
+
     def test_titles(self):
         self.assertEqual(title_of("Re: Odp: Leki", ""), "Leki")
         self.assertEqual(title_of("", "Cześć Radek, jak się masz dzisiaj po wczoraj?"),
