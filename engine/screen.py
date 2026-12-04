@@ -29,12 +29,13 @@ def wrapped_lines(line: str, width: int = LINE_CHARS) -> int:
     return count
 
 
-def text_lines(text: str) -> float:
-    """Screen lines of a rendered scene text ("\\n\\n" paragraphs, "\\n" verses)."""
+def text_lines(text: str, width: int = LINE_CHARS) -> float:
+    """Screen lines of a rendered scene text ("\\n\\n" paragraphs, "\\n" verses);
+    width - characters in one line (another screen than the game's)."""
     if not text:
         return 0
     paragraphs = text.split("\n\n")
-    lines = sum(wrapped_lines(line) for paragraph in paragraphs for line in paragraph.split("\n"))
+    lines = sum(wrapped_lines(line, width) for paragraph in paragraphs for line in paragraph.split("\n"))
     return lines + PARAGRAPH_GAP * (len(paragraphs) - 1)
 
 

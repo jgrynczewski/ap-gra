@@ -26,7 +26,7 @@ from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX,
                             PRZEKAZ, PYTANIE, REST_GOOD, SEND, SOMETHING_WRONG, THATS_ALL, WINDOW_KEEP,
                             WINDOW_MAX, WRONG, ZMIEN_TEMAT, ConversationError, Kompan, problems,
                             review_text, stamp)
-from engine.screen import text_lines  # noqa: E402
+from kompan.poczta import mail_lines  # noqa: E402
 from kompan.wiadomosci import SENT, WAITING, Gmail, People  # noqa: E402
 from kreator.ai import AI  # noqa: E402
 from test_kreator import FakeClient, response  # noqa: E402
@@ -718,7 +718,7 @@ class MessagesTest(unittest.TestCase):
         self.assertGreater(len(screens), 2)
         self.assertEqual(texts(view["opcje"]), [SEND, FIX, DONT_SEND])
         self.assertTrue(screens[-1].endswith("\n\nWysłać?"))
-        self.assertTrue(all(text_lines(screen) <= POEM_LINES for screen in screens))
+        self.assertTrue(all(mail_lines(screen) <= POEM_LINES for screen in screens))
         self.assertIn("Wers 6", screens[-1])  # "Wysłać?" with the end of the poem, not alone
         # Every verse whole, in its own line, on some screen
         lines = [line for screen in screens for line in screen.split("\n")]

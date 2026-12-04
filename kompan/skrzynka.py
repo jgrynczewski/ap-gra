@@ -17,9 +17,10 @@ import threading
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from engine.screen import MAX_LINES, text_lines
+from engine.screen import MAX_LINES, PARAGRAPH_GAP
 
-from .poczta import CLOSED, FROM, NEW, WAITING, Correspondence, attachments_text, bounce_news, parts, readable
+from .poczta import (CLOSED, FROM, NEW, WAITING, Correspondence, attachments_text, bounce_news, mail_lines, parts,
+                     readable)
 
 ZONE = ZoneInfo("Europe/Warsaw")
 
@@ -100,12 +101,12 @@ def reminder(original: dict, template: str = REMINDER) -> str:
     the user wrote: whole when short, else the first sentence."""
     text = " ".join(readable(original["tresc"]).split())
     sentences = re.split(r"(?<=[.!?])\s+", text)
-    if len(sentences) > REMINDER_SENTENCES or text_lines(text) > REMINDER_LINES:
+    if len(sentences) > REMINDER_SENTENCES or mail_lines(text) > REMINDER_LINES:
         text = sentences[0]
-    if text_lines(text) > REMINDER_LINES:
+    if mail_lines(text) > REMINDER_LINES:
         words, text = text.split(), ""
         for word in words:
-            if text_lines(f"{text} {word}...") > REMINDER_LINES:
+            if mail_lines(f"{text} {word}...") > REMINDER_LINES:
                 break
             text = f"{text} {word}".strip()
         text += "..."
@@ -131,21 +132,29 @@ def header(message: dict) -> str:
     return f"Twoja wiadomość do: {names}, {when(message['czas'])}. Temat: {message['temat']}.{failed}"
 
 
+LONGER = " To dłuższa wiadomość, {} części."
+MAX_PARTS = 99  # for the room under the header: "99" is as long as a note gets
+MIN_FIRST_LINES = 2  # less room under the header: the header alone on the first screen
+
+
 def pages(message: dict) -> list[str]:
     """The texts of all the screens of a message."""
-    # A bounce: only the header - the report of the mail server is not read out
-    pieces = [""] if message.get("zwrot") else parts(readable(message["tresc"]))
+    text = readable(message["tresc"])
     head = header(message)
-    if pieces[0] and text_lines(f"{head}\n\n{pieces[0]}") > MAX_LINES and \
-            (message.get("odpowiedz_na") or message.get("inni")):
-        # with the reminder or the others the first part does not fit: the header alone first
-        pieces = [""] + pieces
+    # The first part shares the screen with the header (counted with the longest note on parts)
+    room = MAX_LINES - PARAGRAPH_GAP - mail_lines(head + LONGER.format(MAX_PARTS))
+    if message.get("zwrot"):  # a bounce: only the header - the report of the mail server is not read out
+        pieces = [""]
+    elif room >= MIN_FIRST_LINES:
+        pieces = parts(text, first=room)
+    else:  # a long header (a reminder, the others): the header alone first
+        pieces = [""] + parts(text)
     count = len([p for p in pieces if p])
     texts = []
     for i, piece in enumerate(pieces):
         text = piece
         if i == 0:
-            first = head + (f" To dłuższa wiadomość, {count} części." if count > 1 else "")
+            first = head + (LONGER.format(count) if count > 1 else "")
             text = f"{first}\n\n{piece}" if piece else first
         if i == len(pieces) - 1 and message.get("zalaczniki"):
             text += "\n\n" + attachments_text(message["zalaczniki"])

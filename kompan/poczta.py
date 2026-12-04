@@ -39,13 +39,18 @@ from secrets import token_hex
 from typing import Callable
 
 from engine.log import Log
-from engine.screen import text_lines
+from engine.screen import LINE_CHARS, MAX_LINES, text_lines
 
 IMAP_HOST, IMAP_PORT, IMAP_TIMEOUT = "imap.gmail.com", 993, 30
 CHECK = 60  # [s] how often the mailbox is checked
 MAX_PER_CHECK = 20  # mails taken in one check; the rest in the next ones
 UID_STATUS = re.compile(r"(UIDNEXT|UIDVALIDITY) (\d+)")
-PART_LINES = 8  # screen lines of one part of a message (the header takes the rest)
+# A message is read on the Kompan board (AP modules/kompan.py): the same text
+# area and font as in a game, but without the scene on the right (1/3 of the
+# screen), so a line holds about 3/2 of LINE_CHARS; a little less, to be safe.
+# Change together with the board in AP.
+MAIL_LINE_CHARS = LINE_CHARS * 3 // 2 - 2
+PART_LINES = MAX_LINES  # screen lines of one part of a message (the first: with the header)
 TITLE_WORDS = 6  # a topic without a subject is named by the first words
 TITLE_CHARS = 40
 
@@ -155,18 +160,25 @@ def readable(text: str) -> str:
     return LINK.sub("(link)", text)
 
 
-def parts(text: str, lines: int = PART_LINES, verses: bool = False) -> list[str]:
-    """The text in parts that fit the screen, cut at paragraphs, then
-    sentences, then words. verses - a poem: a long stanza is cut between
-    its lines, never inside one, so the verses stay as they are."""
-    def pieces(paragraph: str) -> list[str]:
-        if text_lines(paragraph) <= lines:
+def mail_lines(text: str) -> float:
+    """Screen lines of a text on the Kompan board."""
+    return text_lines(text, MAIL_LINE_CHARS)
+
+
+def parts(text: str, lines: float = PART_LINES, first: float | None = None, verses: bool = False) -> list[str]:
+    """The text in parts that fit the screen (Kompan board), cut at
+    paragraphs, then sentences, then words. first - the lines left for the
+    first part (under a header); the next parts get all the lines.
+    verses - a poem: a long stanza is cut between its lines, never inside
+    one, so the verses stay as they are."""
+    def pieces(paragraph: str, lines: float) -> list[str]:
+        if mail_lines(paragraph) <= lines:
             return [paragraph]
         if verses and "\n" in paragraph:
             out, current = [], ""
             for line in paragraph.split("\n"):
                 candidate = f"{current}\n{line}" if current else line
-                if current and text_lines(candidate) > lines:
+                if current and mail_lines(candidate) > lines:
                     out.append(current)
                     current = line
                 else:
@@ -177,7 +189,7 @@ def parts(text: str, lines: int = PART_LINES, verses: bool = False) -> list[str]
             words, out, current = paragraph.split(), [], ""
             for word in words:
                 candidate = f"{current} {word}".strip()
-                if current and text_lines(candidate) > lines:
+                if current and mail_lines(candidate) > lines:
                     out.append(current)
                     current = word
                 else:
@@ -185,14 +197,15 @@ def parts(text: str, lines: int = PART_LINES, verses: bool = False) -> list[str]
             return out + ([current] if current else [])
         out = []
         for sentence in sentences:
-            out.extend(pieces(sentence))
+            out.extend(pieces(sentence, lines))
         return out
 
+    start = lines if first is None else min(first, lines)
     result, current = [], ""
     for paragraph in [p.strip() for p in text.split("\n\n") if p.strip()]:
-        for piece in pieces(paragraph):
+        for piece in pieces(paragraph, lines if result else start):
             candidate = f"{current}\n\n{piece}" if current else piece
-            if current and text_lines(candidate) > lines:
+            if current and mail_lines(candidate) > (lines if result else start):
                 result.append(current)
                 current = piece
             else:
