@@ -30,7 +30,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from email.message import EmailMessage
-from email.utils import formataddr, make_msgid
+from email.utils import formataddr, formatdate, make_msgid
 from pathlib import Path
 from typing import Callable
 
@@ -173,6 +173,9 @@ class Gmail:
         mail["To"], mail["Subject"] = to, subject
         for header, value in headers.items():  # Message-ID, In-Reply-To, References
             mail[header] = value
+        if "Date" not in mail:
+            # Without a date a mail looks more like spam (ablelab-plany#25)
+            mail["Date"] = formatdate(localtime=True)
         mail.set_content(body)
         with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT) as smtp:
             smtp.login(self.user, self.password)
