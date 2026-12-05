@@ -174,3 +174,58 @@ class AI:
                           "do_pamieci": partial.cache_creation_input_tokens})
         if self.on_usage:
             self.on_usage(snapshot.model, partial)
+
+    def search(self, log: Log, purpose: str, system: str, messages: list[dict], tools: list[dict],
+               effort: str | None = None, max_tokens: int = MAX_TOKENS) -> tuple[str, list[str]]:
+        """Like ask(), but with server tools (web search) and a plain text answer:
+        the API does not allow citations - always on with web search - together
+        with a JSON schema. Returns the text of the final answer and the
+        addresses of the pages it cites (in order, without repeats)."""
+        request = {
+            "model": self.model,
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": messages,
+            "tools": tools,
+            "output_config": {"effort": effort or self.effort},
+            "betas": BETAS,
+            "fallbacks": "default",
+        }
+        log.write("ai_zapytanie", cel=purpose, zapytanie=request)
+        try:
+            with self.client.beta.messages.stream(**request) as stream:
+                response = stream.get_final_message()
+        except Exception as error:  # noqa: BLE001 - every failure is logged, then reported
+            log.write("ai_blad", cel=purpose, blad=f"{type(error).__name__}: {error}")
+            raise AIError(f"{type(error).__name__}: {error}", offline=offline(error)) from error
+
+        # Only the text after the last search (or fallback) is the answer; the
+        # text before it is "I will look it up"
+        text, urls = "", []
+        for block in response.content:
+            if block.type == "text":
+                text += block.text
+                for citation in getattr(block, "citations", None) or []:
+                    url = getattr(citation, "url", None)
+                    if url and url not in urls:
+                        urls.append(url)
+            elif block.type != "thinking":
+                text, urls = "", []
+        usage = response.usage
+        tools_used = getattr(usage, "server_tool_use", None)
+        log.write("ai_odpowiedz", cel=purpose, odpowiedz=text, zrodla=urls,
+                  model=response.model, powod_konca=response.stop_reason,
+                  id_zapytania=getattr(response, "_request_id", None),
+                  tokeny={"wejscie": usage.input_tokens, "wyjscie": usage.output_tokens,
+                          "z_pamieci": getattr(usage, "cache_read_input_tokens", None),
+                          "do_pamieci": getattr(usage, "cache_creation_input_tokens", None)},
+                  wyszukiwania=getattr(tools_used, "web_search_requests", None))
+        if self.on_usage:
+            self.on_usage(response.model, usage)
+        if response.stop_reason == "refusal":
+            raise AIError("AI odmówiło odpowiedzi")
+        if response.stop_reason in ("max_tokens", "pause_turn"):
+            raise AIError(f"odpowiedź AI niedokończona ({response.stop_reason})")
+        if not text.strip():
+            raise AIError("pusta odpowiedź AI")
+        return text.strip(), urls
