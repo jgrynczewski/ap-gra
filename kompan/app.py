@@ -25,7 +25,7 @@ from kreator.rozmowa import audio_of
 from .notatki import GUESS
 from .rozmowa import INTERFACE, RETURN_LABEL, ConversationError, Conversation, Kompan
 from .poczta import Inbox, writer
-from .skrzynka import MAIL_BUTTON, POCZTA, ROZMOWA, announcement
+from .skrzynka import MAIL_BUTTON, POCZTA, ROZMOWA, announcement, postponed_news
 from .wiadomosci import Gmail
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -153,6 +153,11 @@ def _mail_entry(kompan) -> dict:
     names = list(dict.fromkeys(writer(m) for m in new))
     waiting = len(kompan.correspondence.waiting())
     news = (announcement(names, len(new), new[0] if new[0].get("zwrot") else None) if names else "")
+    if not news:
+        # Nothing new, but something put off for later: a reminder (PÓŹNIEJ changes nothing then)
+        postponed = kompan.correspondence.postponed()
+        if postponed:
+            news = postponed_news(list(dict.fromkeys(writer(m) for m in postponed)), len(postponed))
     button = ((f"{MAIL_BUTTON} ({waiting})" if waiting else MAIL_BUTTON)
               if kompan.correspondence.people_list() else "")
     kompan.record_texts([news, button])

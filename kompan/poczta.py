@@ -540,6 +540,10 @@ class Correspondence:
     def new(self) -> list[dict]:
         return [m for m in self._all() if m["kierunek"] == FROM and m["stan"] == NEW]
 
+    def postponed(self) -> list[dict]:
+        """Seen already and put off for later (not new, not answered) - oldest first."""
+        return [m for m in self._all() if m["kierunek"] == FROM and m["stan"] == WAITING]
+
     def people_list(self) -> list[dict]:
         """[{"osoba", "nowe", "ostatnia"}]: with new messages first, then by the last message."""
         by_person: dict[str, dict] = {}

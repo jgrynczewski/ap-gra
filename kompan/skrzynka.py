@@ -67,6 +67,13 @@ def announcement(names: list[str], count: int, bounce: dict | None = None) -> st
     return f"Masz nowe wiadomości. Piszą: {', '.join(names)}."
 
 
+def postponed_news(names: list[str], count: int) -> str:
+    """Messages put off for later (no new ones): "Czeka na Ciebie wiadomość od: Piotr. Przeczytać?" """
+    if count == 1:
+        return f"Czeka na Ciebie wiadomość od: {names[0]}. Przeczytać?"
+    return f"Czekają na Ciebie wiadomości od: {', '.join(names)}. Przeczytać?"
+
+
 def when(iso: str) -> str:
     """15.11, 18:40 - fixed (not "today"), so the recording stays valid."""
     return f"{datetime.fromisoformat(iso).astimezone(ZONE):%d.%m, %H:%M}"

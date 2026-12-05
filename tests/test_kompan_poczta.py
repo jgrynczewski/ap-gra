@@ -18,7 +18,8 @@ from kompan.poczta import (CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAI
                            strip_quotes, title_of)
 from kompan.rozmowa import CZYTANIE, PRZEKAZ, PYTANIE, SEND, YES  # noqa: E402
 from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, FORWARD, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
-                             POCZTA, REPLY, ROZMOWA, WRITE, announcement, names_short, pages, reminder)
+                             POCZTA, REPLY, ROZMOWA, WRITE, announcement, names_short, pages,
+                             postponed_news, reminder)
 from test_kompan import Mailbox, make, said, texts  # noqa: E402
 
 try:
@@ -254,6 +255,10 @@ class CorrespondenceTest(unittest.TestCase):
         screens = pages(reply)
         self.assertTrue(all(mail_lines(s) <= 10 for s in screens), [mail_lines(s) for s in screens])
         self.assertIn("To odpowiedź na Twoją wiadomość", screens[0])
+
+    def test_postponed_news(self):
+        self.assertEqual(postponed_news(["Mama", "Jurek"], 3),
+                         "Czekają na Ciebie wiadomości od: Mama, Jurek. Przeczytać?")
 
     def test_announcements_once_and_at_the_start(self):
         kompan, _, _ = setup()
@@ -640,6 +645,47 @@ class ReplyTest(unittest.TestCase):
         self.assertNotIn("Przyszła wiadomość", last)  # told once
         self.assertEqual(kompan.correspondence.waiting()[0]["stan"], WAITING)
 
+    def test_postponed_is_reminded_once_in_a_conversation(self):
+        kompan, client, _ = setup(said("Jak minął dzień?", "Dobrze", "Źle"),
+                                  said("A co jutro?", "Nic", "Spacer", mail=True),
+                                  said("OK?", "Tak", "Nie", mail=True), said("Dobrze.", "Tak", "Nie"))
+        kompan.correspondence.receive(mail())
+        kompan.mailbox.later_all()  # Później at the entry
+        conversation = kompan.new()
+        conversation.answer(1)
+        self.assertIn("(Czeka odłożona wiadomość od: Mama.)", client.calls[1]["messages"][-1]["content"][0]["text"])
+        view = conversation.view()
+        self.assertEqual((view["status"], view["tekst"], texts(view["opcje"])),
+                         (CZYTANIE, "Czeka na Ciebie wiadomość od: Mama. Przeczytać?", [YES, LATER]))
+        conversation.answer(2)  # Później again
+        self.assertEqual((conversation.status, conversation.view()["tekst"]), (PYTANIE, "A co jutro?"))
+        conversation.answer(1)  # the AI finds a pause again - no second reminder
+        self.assertEqual((conversation.status, conversation.view()["tekst"]), (PYTANIE, "OK?"))
+        conversation.answer(1)
+        last = client.calls[3]["messages"][-1]["content"][0]["text"]
+        self.assertNotIn("Czeka odłożona", last)  # told once
+        self.assertEqual(kompan.correspondence.postponed()[0]["stan"], WAITING)
+
+    def test_postponed_read_from_the_reminder(self):
+        kompan, _, _ = setup(said("Jak minął dzień?", "Dobrze", "Źle"),
+                             said("A co jutro?", "Nic", "Spacer", mail=True))
+        kompan.correspondence.receive(mail())
+        kompan.mailbox.later_all()
+        conversation = kompan.new()
+        conversation.answer(1)
+        conversation.answer(1)  # Tak
+        self.assertIn("Przyjdziesz", conversation.view()["tekst"])
+
+    def test_a_new_message_goes_before_a_postponed_one(self):
+        kompan, _, _ = setup(said("Jak minął dzień?", "Dobrze", "Źle"),
+                             said("A co jutro?", "Nic", "Spacer", mail=True))
+        kompan.correspondence.receive(mail())
+        kompan.mailbox.later_all()
+        kompan.correspondence.receive(mail(sender="jurek@example.com", name="Jurek", subject="Mecz"))
+        conversation = kompan.new()
+        conversation.answer(1)
+        self.assertEqual(conversation.view()["tekst"], "Przyszła wiadomość. Pisze Jurek. Przeczytać teraz?")
+
 
 CC = {"Cc": "Jurek K <jurek@example.com>, Piotr Nowak <piotr@example.org>, kompan@gmail.com, mama@example.com"}
 
@@ -864,7 +910,12 @@ class ApiTest(unittest.TestCase):
         said_now = self.api.post("/v1/kompan/powiadomienia", json={"startup": False}).json()["say"]
         self.assertEqual(len(said_now), 1)
         self.api.post("/v1/kompan/poczta/pozniej")
-        self.assertEqual(self.api.get("/v1/kompan/health").json()["poczta_nowe"], [])
+        health = self.api.get("/v1/kompan/health").json()
+        self.assertEqual(health["poczta_nowe"], [])
+        # Put off for later: reminded at every entry, Później changes nothing
+        self.assertEqual(health["poczta_ogloszenie"]["text"], "Czeka na Ciebie wiadomość od: Mama. Przeczytać?")
+        self.api.post("/v1/kompan/poczta/pozniej")
+        self.assertEqual(self.api.get("/v1/kompan/health").json()["poczta_czeka"], 1)
         view = self.api.post("/v1/kompan/poczta/start", json={"tryb": "nowe"}).json()
         self.assertEqual((view["status"], view["stale"], [o["numer"] for o in view["opcje"]]),
                          (POCZTA, [], [1, 2, 3, 4]))
