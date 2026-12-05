@@ -34,6 +34,10 @@ MODELS = Path(os.environ.get("AP_GRA_MODELS", ROOT / "models"))
 MODEL = os.environ.get("AP_KOMPAN_MODEL", "claude-opus-5-5")
 EFFORT = os.environ.get("AP_KOMPAN_EFFORT", "medium")
 LIMIT_USD = float(os.environ.get("AP_KOMPAN_LIMIT_USD", "5"))
+# Looking something up on the internet: searches a day (0 - off) and the model
+# of the search (the same as the conversation unless set)
+SEARCH_LIMIT = int(os.environ.get("AP_KOMPAN_SZUKANIE_LIMIT", "10"))
+SEARCH_MODEL = os.environ.get("AP_KOMPAN_SZUKANIE_MODEL", MODEL)
 # Kompan's own Gmail account and its app password (only in .env.kompan)
 GMAIL = Gmail(os.environ.get("AP_KOMPAN_GMAIL", ""), os.environ.get("AP_KOMPAN_GMAIL_HASLO", ""))
 # The same account, read by IMAP (stage 5) - only what came after it was connected
@@ -84,7 +88,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="ap-gra-kompan", lifespan=lifespan)
 app.state.kompan = Kompan(DATA, AI(model=MODEL, effort=EFFORT), _narrator(), AUDIO_URL, LIMIT_USD,
                           send=GMAIL if GMAIL.configured() else None,
-                          fetch=INBOX if GMAIL.configured() else None)
+                          fetch=INBOX if GMAIL.configured() else None,
+                          search_limit=SEARCH_LIMIT, search_ai=AI(model=SEARCH_MODEL, effort=EFFORT))
 
 
 class NotFound(Exception):
@@ -180,6 +185,22 @@ def remove_note(nid: str) -> dict:
     if not (NOTE_ID.fullmatch(nid) and app.state.kompan.notes.remove(nid)):
         raise NotFound(f"Nie ma wpisu {nid!r}.")
     return _notes()
+
+
+@app.get("/v1/kompan/wiersze")
+def poems() -> dict:
+    """Saved poems, newest first (docs/kompan.md -> Wiersze); the texts - one by one."""
+    return {"wiersze": [{"id": p["id"], "tytul": p["tytul"], "utworzono": p["utworzono"],
+                         "zmieniono": p["zmieniono"], "wersje": len(p["wersje"])}
+                        for p in app.state.kompan.poems.all()]}
+
+
+@app.get("/v1/kompan/wiersze/{pid}")
+def poem(pid: str) -> dict:
+    found = app.state.kompan.poems.get(pid)
+    if found is None:
+        raise NotFound(f"Nie ma wiersza {pid!r}.")
+    return found
 
 
 @app.post("/v1/kompan/rozmowy")
