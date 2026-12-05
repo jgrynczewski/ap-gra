@@ -57,6 +57,9 @@ class FakeStream:
     def __exit__(self, *exc):
         return False
 
+    def __iter__(self):
+        return iter(())  # the events are not needed: get_final_message() has it all
+
     def get_final_message(self):
         return self.message
 
@@ -75,6 +78,8 @@ class FakeClient:
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
+        if hasattr(answer, "get_final_message"):  # a stream prepared by the test
+            return answer
         if isinstance(answer, SimpleNamespace):
             return FakeStream(answer)
         return FakeStream(response(answer))

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import os
+from types import SimpleNamespace
+from collections.abc import Callable
 
 from engine.log import Log
 
@@ -37,6 +39,16 @@ class AIError(Exception):
     def __init__(self, message: str, offline: bool = False):
         super().__init__(message)
         self.offline = offline
+
+
+class AICancelled(AIError):
+    """The answer is not needed any more (the user went back): the stream was
+    closed, so the API stopped generating and the rest is not paid for."""
+
+
+# Without the final usage (a stream closed early) the output is estimated from
+# the text received - about this many characters per token
+CHARS_PER_TOKEN = 3
 
 
 def offline(error: Exception) -> bool:
@@ -75,11 +87,17 @@ class AI:
         return self._client
 
     def ask(self, log: Log, purpose: str, system: str | list[dict], messages: list[dict], schema: dict,
-            effort: str | None = None, max_tokens: int = MAX_TOKENS) -> dict:
+            effort: str | None = None, max_tokens: int = MAX_TOKENS,
+            cancelled: Callable[[], bool] | None = None) -> dict:
         """Send the conversation, return the answer as a dict matching schema.
 
         Streamed (the SDK collects the whole message): a long answer, like a
-        scenario, would not fit the time limit of a single request."""
+        scenario, would not fit the time limit of a single request.
+
+        cancelled() - checked between the stream events; True closes the
+        stream and raises AICancelled (what was generated so far is counted)."""
+        if cancelled and cancelled():
+            raise AICancelled("odpowiedź niepotrzebna (przed wysłaniem)")
         request = {
             "model": self.model,
             "max_tokens": max_tokens,
@@ -93,7 +111,15 @@ class AI:
         log.write("ai_zapytanie", cel=purpose, zapytanie=request)
         try:
             with self.client.beta.messages.stream(**request) as stream:
+                if cancelled:
+                    for _ in stream:
+                        if cancelled():
+                            # Leaving the with closes the connection - the API stops generating
+                            self._cancelled(log, purpose, stream)
+                            raise AICancelled("odpowiedź niepotrzebna (przerwana)")
                 response = stream.get_final_message()
+        except AICancelled:
+            raise
         except Exception as error:  # noqa: BLE001 - every failure is logged, then reported
             log.write("ai_blad", cel=purpose, blad=f"{type(error).__name__}: {error}")
             raise AIError(f"{type(error).__name__}: {error}", offline=offline(error)) from error
@@ -123,6 +149,31 @@ class AI:
             return json.loads(text)
         except json.JSONDecodeError as error:
             raise AIError(f"odpowiedź AI to nie JSON: {error}") from error
+
+    def _cancelled(self, log: Log, purpose: str, stream) -> None:
+        """A stream closed early: the usage so far goes to the log and the
+        costs. The input is known from the start of the message; the output
+        only at its end - until then it is estimated from the text received."""
+        try:
+            snapshot = stream.current_message_snapshot
+        except AssertionError:  # the SDK: no message started yet
+            snapshot = None
+        if snapshot is None:
+            log.write("ai_przerwane", cel=purpose, tokeny=None)
+            return
+        usage = snapshot.usage
+        received = sum(len(getattr(block, "thinking", "") or getattr(block, "text", "") or "")
+                       for block in snapshot.content)
+        output = max(usage.output_tokens or 0, received // CHARS_PER_TOKEN)
+        partial = SimpleNamespace(input_tokens=usage.input_tokens, output_tokens=output,
+                                  cache_read_input_tokens=getattr(usage, "cache_read_input_tokens", None),
+                                  cache_creation_input_tokens=getattr(usage, "cache_creation_input_tokens", None))
+        log.write("ai_przerwane", cel=purpose, model=snapshot.model,
+                  tokeny={"wejscie": partial.input_tokens, "wyjscie": output, "wyjscie_szacowane": True,
+                          "z_pamieci": partial.cache_read_input_tokens,
+                          "do_pamieci": partial.cache_creation_input_tokens})
+        if self.on_usage:
+            self.on_usage(snapshot.model, partial)
 
     def search(self, log: Log, purpose: str, system: str, messages: list[dict], tools: list[dict],
                effort: str | None = None, max_tokens: int = MAX_TOKENS) -> tuple[str, list[str]]:
