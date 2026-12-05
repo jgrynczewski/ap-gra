@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 from engine.log import Log
 from engine.screen import MAX_LINES, text_lines
-from kreator.ai import AI, AIError
+from kreator.ai import AI, AICancelled, AIError
 from kreator.rozmowa import audio_of, new_id
 
 from .koszty import Costs
@@ -612,7 +612,8 @@ class Conversation:
                     upto = 0
             if upto:
                 self.kompan.fold(self, upto)
-            answer = self._valid_answer()
+            # WRÓĆ meanwhile: the AI stops at once, not paid for to the end
+            answer = self._valid_answer(cancelled=lambda: generation != self._generation)
             notes = self.kompan.notes
             new = notes.new_texts(answer["zapamietaj"])
             # What a review would show if it starts now (the oldest waiting entries)
@@ -631,6 +632,8 @@ class Conversation:
                     self.offline = error.offline
                     self.log.write("blad", blad=str(error), bez_internetu=error.offline)
                     self._save()
+                elif isinstance(error, AICancelled):
+                    self.log.write("odpowiedz_ai_pominieta", powod="użytkownik wrócił", przerwana=True)
             return
         finally:
             with self._lock:
@@ -663,12 +666,12 @@ class Conversation:
             self._shown()
             self._save()
 
-    def _valid_answer(self) -> dict:
+    def _valid_answer(self, cancelled: Callable[[], bool] | None = None) -> dict:
         with self._lock:
             messages = self._messages()
         for attempt in range(1, ATTEMPTS + 1):
             answer = self.kompan.ai.ask(self.log, "rozmowa", self.kompan.system(),
-                                        self.kompan.with_notes(messages), SCHEMA)
+                                        self.kompan.with_notes(messages), SCHEMA, cancelled=cancelled)
             found = problems(answer, self.kompan.message_people() + self._reply_people(),
                              self.kompan.outbox.sent_proposals(self.id))
             if not found:

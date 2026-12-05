@@ -57,6 +57,36 @@ A3 = said("Co poszło nie tak?", "Obrona", "Sędzia", "Pogoda", "Wszystko")
 SUMMARY = {"streszczenie": "Rozmawiali o meczu."}
 
 
+class EventStream:
+    """A stream with events: on_first() runs after the first one (WRÓĆ while the AI thinks)."""
+
+    def __init__(self, on_first):
+        self.on_first = on_first
+        self.read = 0
+        self.finished = False
+        self.current_message_snapshot = SimpleNamespace(
+            model="claude-opus-5-5", content=[SimpleNamespace(type="thinking", thinking="x" * 300)],
+            usage=SimpleNamespace(input_tokens=1000, output_tokens=1, cache_read_input_tokens=0,
+                                  cache_creation_input_tokens=0))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def __iter__(self):
+        for event in ("message_start", "thinking", "thinking"):
+            self.read += 1
+            if self.read == 1:
+                self.on_first()
+            yield event
+
+    def get_final_message(self):
+        self.finished = True
+        return response(A2)
+
+
 def make(*answers, limit=5.0, narrator=None, data=None, now=None, send=None):
     client = FakeClient(*answers)
     data = data or Path(tempfile.mkdtemp())
@@ -331,6 +361,35 @@ class RestartTest(unittest.TestCase):
         conversation.answer(1)
         conversation.come_back()
         self.assertEqual(len(works), 1)
+
+    def test_back_while_the_ai_works_is_not_sent(self):
+        kompan, client = make(A1, A2)
+        conversation = kompan.new()
+        works = []
+        kompan.run = works.append
+        conversation.answer(1)
+        conversation.back()  # before the AI work started
+        works.pop()()
+        self.assertEqual(len(client.calls), 1)  # nothing asked, nothing paid
+        self.assertEqual((conversation.status, conversation.view()["tekst"]), (PYTANIE, A1["wypowiedz"]))
+
+    def test_back_stops_the_ai_stream(self):
+        kompan, client = make(A1)
+        conversation = kompan.new()
+        works = []
+        kompan.run = works.append
+        conversation.answer(1)
+        stream = EventStream(on_first=conversation.back)
+        client.answers.append(stream)
+        works.pop()()
+        self.assertEqual(stream.read, 1)  # closed after the first event
+        self.assertFalse(stream.finished)
+        self.assertEqual((conversation.status, len(conversation.steps)), (PYTANIE, 1))
+        stopped = [e for e in conversation.log.entries() if e["rodzaj"] == "ai_przerwane"]
+        self.assertEqual(stopped[0]["tokeny"]["wyjscie"], 100)  # 300 characters of thinking
+        # A1 whole + the stopped one: 1000 in, about 100 out
+        self.assertAlmostEqual(kompan.costs.today(),
+                               (120 * 4 + 40 * 20) / 1_000_000 + (1000 * 4 + 100 * 20) / 1_000_000)
 
     def test_state_can_be_read_during_the_summary(self):
         # AP asks for the state every second; the summary may take a long time
