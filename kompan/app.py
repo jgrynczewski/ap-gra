@@ -182,6 +182,22 @@ def remove_note(nid: str) -> dict:
     return _notes()
 
 
+@app.get("/v1/kompan/wiersze")
+def poems() -> dict:
+    """Saved poems, newest first (docs/kompan.md -> Wiersze); the texts - one by one."""
+    return {"wiersze": [{"id": p["id"], "tytul": p["tytul"], "utworzono": p["utworzono"],
+                         "zmieniono": p["zmieniono"], "wersje": len(p["wersje"])}
+                        for p in app.state.kompan.poems.all()]}
+
+
+@app.get("/v1/kompan/wiersze/{pid}")
+def poem(pid: str) -> dict:
+    found = app.state.kompan.poems.get(pid)
+    if found is None:
+        raise NotFound(f"Nie ma wiersza {pid!r}.")
+    return found
+
+
 @app.post("/v1/kompan/rozmowy")
 def start() -> dict:
     return app.state.kompan.new().view()

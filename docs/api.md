@@ -143,6 +143,8 @@ Osobna usługa z tego samego obrazu ([`kompan.md`](kompan.md)), z własnym klucz
 | `POST /v1/kompan/rozmowy/<id>/wyjscie` | - | ZAKOŃCZ: zapis w logu, rozmowa zostaje bez zmian |
 | `GET /v1/kompan/notatki` | - | CO O MNIE WIESZ: `{"wpisy": [{"id", "tekst", "przypuszczenie", "audio"}]}`, od najstarszego; bez notatek startowych |
 | `POST /v1/kompan/notatki/<id>/usun` | - | „To nieprawda, usuń”: lista jak wyżej; nieznany wpis → 404 |
+| `GET /v1/kompan/wiersze` | - | zapisane wiersze od najnowszego: `{"wiersze": [{"id", "tytul", "utworzono", "zmieniono", "wersje"}]}` (`wersje`: liczba poprzednich wersji) |
+| `GET /v1/kompan/wiersze/<id>` | - | cały wiersz: `{"id", "tytul", "tekst", "utworzono", "zmieniono", "wersje", "rozmowa", "opublikowany"}`; nieznany → 404 |
 | `POST /v1/kompan/poczta/start` | `{"tryb": "nowe" \| "lista"}` | WIADOMOŚCI: czekające po kolei albo lista osób. Widok jak rozmowy, `status` `poczta` (same `opcje`, `stale` puste); `koniec` - powrót na ekran wejścia (`tekst` do powiedzenia albo `""`) |
 | `POST /v1/kompan/poczta/odpowiedz` | `{"opcja": n}` | Wybór w WIADOMOŚCIACH; po ODPOWIEDZ / ODPISZ Z KOMPANEM - widok nowej rozmowy (odpowiedź do autora); skrzynka zamknięta → 409 |
 | `POST /v1/kompan/poczta/wroc` | - | WRÓĆ w WIADOMOŚCIACH: poziom wyżej |

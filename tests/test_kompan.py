@@ -27,6 +27,7 @@ from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX,
                             PRZEKAZ, PYTANIE, REST_GOOD, SEND, SOMETHING_WRONG, THATS_ALL, WINDOW_KEEP,
                             WINDOW_MAX, WRONG, ZMIEN_TEMAT, ConversationError, Kompan, private_word,
                             problems, review_text, stamp)
+from kompan.rozmowa import DONT_SAVE, NEXT, SAVE, ZAPIS  # noqa: E402
 from kompan.poczta import mail_lines  # noqa: E402
 from kompan.wiadomosci import SENT, WAITING, Gmail, People  # noqa: E402
 from kreator.ai import AI  # noqa: E402
@@ -40,16 +41,18 @@ except ImportError:
     TestClient = None
 
 
-def said(text, *options, title="Mecz", notes=(), review=False, message=None, mail=False, poem=False,
+def said(text, *options, title="Mecz", notes=(), review=False, message=None, mail=False, poem=False, save=None,
          search=("", "")):
     """message: (question, text, [names][, greeting[, subject]]) - a proposal to pass something on;
-    poem - the proposal is a poem; search: (option, query) - a proposal to look something up."""
+    poem - the proposal is a poem; save: (title, text) - a poem to save;
+    search: (option, query) - a proposal to look something up."""
     ask, body, names, *rest = message or ("", "", [])
     greeting, subject = (list(rest) + ["", ""])[:2]
     return {"wypowiedz": text, "opcje": list(options), "tytul_rozmowy": title,
             "zapamietaj": [{"tekst": t, "skad": s} for t, s in notes], "pora_na_przeglad": review,
             "pora_na_wiadomosc": mail, "przekaz": {"pytanie": ask, "powitanie": greeting, "tresc": body,
                                                      "temat": subject, "dla": list(names), "wiersz": poem},
+            "wiersz": dict(zip(("tytul", "tekst"), save or ("", ""))),
             "szukaj": {"opcja": search[0], "zapytanie": search[1]}}
 
 
@@ -949,6 +952,119 @@ class MessagesTest(unittest.TestCase):
 
 USAGE = SimpleNamespace(input_tokens=1000, output_tokens=500, cache_creation_input_tokens=2000,
                         cache_read_input_tokens=10000)
+
+
+SAVED_POEM = ("Ulewa", "Deszcz bębni w parapet,\nszyba płacze za mnie.\n\nA ja patrzę spokojnie,\nbo to tylko woda.")
+
+
+class PoemsTest(unittest.TestCase):
+    """Saving a poem written in the conversation (docs/kompan.md -> Wiersze)."""
+
+    def flow(self, *after, save=SAVED_POEM):
+        kompan, client = make(said("Piszemy dalej?", "Tak", "Nie", save=save), *after)
+        return kompan, client, kompan.new()
+
+    def test_save(self):
+        kompan, client, conversation = self.flow(A2)
+        view = conversation.view()
+        # AP knows this kind of screen as "przekaz": no fixed buttons, no WRÓĆ
+        self.assertEqual((conversation.status, view["status"]), (ZAPIS, PRZEKAZ))
+        self.assertEqual(view["tekst"], SAVED_POEM[1] + "\n\nZapisać wiersz „Ulewa”?")
+        self.assertEqual(texts(view["opcje"]), [SAVE, FIX, DONT_SAVE])
+        self.assertEqual(view["stale"], [])
+        self.assertFalse(view["mozna_wrocic"])
+        conversation.answer(1)  # Zapisz
+        view = conversation.view()
+        self.assertEqual((view["tekst"], texts(view["opcje"])), ("Zapisałem wiersz „Ulewa”.", [NEXT]))
+        saved = kompan.poems.all()
+        self.assertEqual([(p["tytul"], p["tekst"], p["rozmowa"], p["wersje"]) for p in saved],
+                         [(SAVED_POEM[0], SAVED_POEM[1], conversation.id, [])])
+        conversation.answer(1)  # Dalej - the AI's question
+        view = conversation.view()
+        self.assertEqual((view["status"], view["tekst"]), (PYTANIE, "Piszemy dalej?"))
+        conversation.answer(1)
+        last = client.calls[1]["messages"][-1]["content"][0]["text"]
+        self.assertIn("Wybór: Tak (Wiersz „Ulewa” zapisany.)", last)
+        self.assertIn("wiersz_zapisany", kinds(conversation))
+
+    def test_dont_save(self):
+        kompan, client, conversation = self.flow(A2)
+        conversation.answer(3)  # Nie zapisuj
+        self.assertEqual(conversation.view()["tekst"], "Piszemy dalej?")
+        self.assertEqual(kompan.poems.all(), [])
+        conversation.answer(1)
+        self.assertIn("(Wiersz nie został zapisany.)", client.calls[1]["messages"][-1]["content"][0]["text"])
+
+    def test_fix_then_save_again_is_a_new_version(self):
+        better = SAVED_POEM[1].replace("spokojnie", "z uśmiechem")
+        kompan, client, conversation = self.flow(
+            said("Zmieniamy coś?", "Tak", "Nie", save=SAVED_POEM),  # the AI proposes it once more
+            said("Co zmienić?", "Koniec", "Początek"),
+            said("Teraz lepiej?", "Tak", "Nie", save=(SAVED_POEM[0], better)))
+        conversation.answer(1)  # Zapisz
+        conversation.answer(1)  # Dalej
+        conversation.answer(1)  # Tak
+        conversation.answer(2)  # Popraw
+        self.assertIn("Popraw wiersz.", client.calls[2]["messages"][-1]["content"][0]["text"])
+        self.assertEqual(conversation.view()["tekst"], "Co zmienić?")
+        conversation.answer(1)
+        conversation.answer(1)  # Zapisz
+        self.assertEqual(conversation.view()["tekst"], "Zapisałem nową wersję wiersza „Ulewa”.")
+        [poem] = kompan.poems.all()
+        self.assertEqual((poem["tekst"], [v["tekst"] for v in poem["wersje"]]), (better, [SAVED_POEM[1]]))
+        # Another conversation, the same title - another poem
+        other, _ = kompan.poems.save(SAVED_POEM[0], SAVED_POEM[1], "inna-rozmowa")
+        self.assertNotEqual(other["id"], poem["id"])
+        self.assertEqual([p["id"] for p in kompan.poems.all()], [other["id"], poem["id"]])  # newest first
+
+    def test_a_long_poem_in_parts(self):
+        long = "\n\n".join("\n".join(f"Wers {s}.{i} pod wersem, długi jak dzień" for i in range(4))
+                            for s in range(6))
+        _, _, conversation = self.flow(save=("Długi", long))
+        screens = conversation._poem_texts(conversation.poem)
+        self.assertGreater(len(screens), 1)
+        for screen in screens[:-1]:
+            self.assertEqual(texts(conversation.view()["opcje"]), [NEXT])
+            self.assertEqual(conversation.view()["tekst"], screen)
+            conversation.answer(1)
+        self.assertTrue(conversation.view()["tekst"].endswith("Zapisać wiersz „Długi”?"))
+        self.assertEqual(texts(conversation.view()["opcje"]), [SAVE, FIX, DONT_SAVE])
+        self.assertTrue(all(mail_lines(s) <= POEM_LINES for s in screens))
+
+    def test_after_a_restart(self):
+        kompan, _, conversation = self.flow()
+        again = type(conversation)(conversation.directory, kompan)
+        self.assertEqual((again.status, texts(again.view()["opcje"])), (ZAPIS, [SAVE, FIX, DONT_SAVE]))
+
+    def test_saving_goes_first(self):
+        data = Path(tempfile.mkdtemp())
+        people(data, *PEOPLE)
+        kompan, _ = make(said("Coś jeszcze?", "Tak", "Nie", message=LEKI, save=SAVED_POEM), data=data,
+                         send=Mailbox())
+        self.assertEqual(kompan.new().status, ZAPIS)
+
+    def test_problems(self):
+        self.assertEqual(problems(said("Dobrze.", "A", "B", save=SAVED_POEM)), [])
+        self.assertIn("pole wiersz.tytul", " ".join(problems(said("Dobrze.", "A", "B", save=("", SAVED_POEM[1])))))
+        self.assertIn("osobnej linii", " ".join(problems(said("Dobrze.", "A", "B", save=("T", "jeden wers")))))
+        self.assertIn("2000", " ".join(problems(said("Dobrze.", "A", "B", save=("T", "a\n" * 1001)))))
+
+    @unittest.skipIf(TestClient is None, "fastapi not installed")
+    def test_api(self):
+        kompan, _, conversation = self.flow()
+        conversation.answer(1)  # Zapisz
+        old = app.state.kompan
+        app.state.kompan = kompan
+        try:
+            api = TestClient(app)
+            [entry] = api.get("/v1/kompan/wiersze").json()["wiersze"]
+            self.assertEqual((entry["tytul"], entry["wersje"]), ("Ulewa", 0))
+            self.assertEqual(api.get(f"/v1/kompan/wiersze/{entry['id']}").json()["tekst"], SAVED_POEM[1])
+            self.assertEqual(api.get("/v1/kompan/wiersze/nie-ma").status_code, 404)
+            self.assertEqual(api.get("/v1/kompan/wiersze/..%2F..").status_code, 404)
+            self.assertIn("zapisz", api.get("/v1/kompan/health").json()["interface"])
+        finally:
+            app.state.kompan = old
 
 
 class SearchTest(unittest.TestCase):

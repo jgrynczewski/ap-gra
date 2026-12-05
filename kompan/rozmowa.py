@@ -33,6 +33,7 @@ from .poczta import CLOSED, FROM, TO, WAITING as MAIL_WAITING, Checker, Correspo
 from .skrzynka import (FORWARD, LATER, NEXT, NO_REPLY, REPLY, CLOSED_TEXT, TEXTS as MAIL_TEXTS, Mailbox, Reader, pages,
                        people_count)
 from .wiadomosci import SENT, Outbox, People
+from .wiersze import Poems
 
 PROMPT = (Path(__file__).parent / "prompty" / "rozmowa.md").read_text(encoding="utf-8")
 SUMMARY_PROMPT = (Path(__file__).parent / "prompty" / "streszczenie.md").read_text(encoding="utf-8")
@@ -65,6 +66,12 @@ SCHEMA = {
             "wiersz": {"type": "boolean"}},
             "required": ["pytanie", "powitanie", "tresc", "temat", "dla", "wiersz"],
             "additionalProperties": False},
+        # A finished poem to save (docs/kompan.md -> Wiersze); empty "tekst" - none
+        "wiersz": {"type": "object", "properties": {
+            "tytul": {"type": "string"},
+            "tekst": {"type": "string"}},
+            "required": ["tytul", "tekst"],
+            "additionalProperties": False},
         # A proposal to look something up on the internet: one more answer to
         # choose; the code searches only after it is chosen. Empty - none
         "szukaj": {"type": "object", "properties": {
@@ -74,7 +81,7 @@ SCHEMA = {
             "additionalProperties": False},
     },
     "required": ["wypowiedz", "opcje", "tytul_rozmowy", "zapamietaj", "pora_na_przeglad", "pora_na_wiadomosc",
-                 "przekaz", "szukaj"],
+                 "przekaz", "wiersz", "szukaj"],
     "additionalProperties": False,
 }
 SUMMARY_SCHEMA = {
@@ -200,6 +207,17 @@ SEARCH_FAILED = " (Nie udało się sprawdzić tego w internecie.)"
 SEARCH_LIMIT = " (Na dziś wyczerpał się limit sprawdzania w internecie.)"
 
 RETURN_LABEL = "Wróć do rozmowy: "
+
+# Saving a poem: screens made by the code, no AI. The poem in parts with
+# Dalej (like a poem being sent), the question on the last one
+SAVE, DONT_SAVE = "Zapisz", "Nie zapisuj"
+SAVE_ASK = "Zapisać wiersz „{}”?"
+POEM_SAVED = "Zapisałem wiersz „{}”."
+POEM_SAVED_AGAIN = "Zapisałem nową wersję wiersza „{}”."
+POEM_SAVED_INFO = " (Wiersz „{}” zapisany.)"
+POEM_NOT_SAVED = " (Wiersz nie został zapisany.)"
+FIX_POEM = ("Popraw wiersz. Dopytaj, co w nim zmienić, a potem zaproponuj go jeszcze raz "
+            "w polu wiersz, z tym samym tytułem.")
 # Fixed texts of the boards in AP, read in the narrator's voice
 INTERFACE = {
     "co_o_mnie_wiesz": "Co o mnie wiesz",
@@ -225,6 +243,8 @@ INTERFACE = {
     "wyslij": SEND,
     "popraw": FIX,
     "nie_wysylaj": DONT_SEND,
+    "zapisz": SAVE,
+    "nie_zapisuj": DONT_SAVE,
     "kompan": "Kompan",
     "wroc_do_rozmowy": "Wróć do rozmowy",
     "nowa_rozmowa": "Nowa rozmowa",
@@ -248,6 +268,10 @@ LIMIT = "limit"  # the daily cost limit; coming back the next day tries again
 PRZEGLAD = "przeglad"  # the review of new entries, before the AI's question
 PRZEKAZ = "przekaz"  # passing something on: to whom, then Wyślij / Popraw / Nie wysyłaj
 CZYTANIE = "czytanie"  # a message from someone, read during the conversation
+# Saving a poem: the poem, then Zapisz / Popraw / Nie zapisuj. AP gets "przekaz"
+# (the same kind of screen: no fixed buttons, no WRÓĆ) - AP without this
+# status would show an error
+ZAPIS = "zapis"
 
 ZONE = ZoneInfo("Europe/Warsaw")
 DAYS = ("poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela")
@@ -363,6 +387,14 @@ def problems(answer: dict, people: list[str] = (), sent: list[str] = (),
         unknown = [name for name in proposal["dla"] if name not in people]
         if unknown:
             found.append(f"pole przekaz.dla: tylko osoby z listy, nie {', '.join(unknown)}")
+    poem = answer.get("wiersz") or {}
+    if poem.get("tekst", "").strip():
+        if not 1 <= len(poem.get("tytul", "").strip()) <= TITLE_CHARS:
+            found.append(f"pole wiersz.tytul: od 1 do {TITLE_CHARS} znaków")
+        if len(poem["tekst"].strip()) > POEM_CHARS:
+            found.append(f"pole wiersz.tekst: najwyżej {POEM_CHARS} znaków")
+        if "\n" not in poem["tekst"].strip():
+            found.append("pole wiersz.tekst: każdy wers w osobnej linii, zwrotki oddzielone pustą linią")
     lookup = answer.get("szukaj") or NO_SEARCH
     if search and lookup["zapytanie"].strip():
         option = lookup["opcja"].strip()
@@ -456,6 +488,7 @@ class Kompan:
                                              own=self.outbox.sender)
         self.mailbox = Mailbox(self.correspondence, self.reply)
         self.checker = Checker(fetch, self.correspondence, self.record_message) if fetch else None
+        self.poems = Poems(data)
         self.conversations_dir = data / "rozmowy"
         self.conversations_dir.mkdir(parents=True, exist_ok=True)
         self._conversations: dict[str, Conversation] = {}
@@ -685,6 +718,8 @@ class Conversation:
         # A message from someone read during the conversation: {"etap": "pytanie" | "czytaj" |
         # "info", "wiadomosc": id, "czesc": part}
         self.reading: dict | None = None
+        # Saving a poem in progress: {"etap": "pokaz" | "zapisany", "tytul", "tekst", "czesc", "wynik"}
+        self.poem: dict | None = None
         self._generation = 0  # bumped by WRÓĆ - older AI answers are dropped
         self._working: int | None = None  # the generation an AI work runs for
         self.offline = False  # the last failure (BLAD) was no internet - AP says so
@@ -697,6 +732,7 @@ class Conversation:
             self.message, self.fix_for = saved.get("przekaz"), saved.get("poprawa", [])
             self.info = saved.get("informacja", "")
             self.reply_to, self.reading = saved.get("odpowiedz_na"), saved.get("czytanie")
+            self.poem = saved.get("wiersz")
             self.offline = saved.get("bez_internetu", False)
 
     # --- the AI in the background ---------------------------------------
@@ -746,13 +782,16 @@ class Conversation:
             new = notes.new_texts(answer["zapamietaj"])
             # What a review would show if it starts now (the oldest waiting entries)
             reviewed = ([e["tekst"] for e in notes.pending()] + new)[:REVIEW_MAX]
-            proposal = self._proposal(answer["przekaz"])
+            # One screen made by the code at a time: saving a poem first, passing on in a later answer
+            poem = self._poem(answer.get("wiersz"))
+            proposal = None if poem else self._proposal(answer["przekaz"])
             waiting_mail = self.kompan.correspondence.new()
             if answer["pora_na_wiadomosc"] and waiting_mail and not proposal:
                 self._record([MAIL_ASK.format(writer(waiting_mail[0]))])
             self._record([answer["wypowiedz"], *shown_options(answer), RETURN_LABEL + answer["tytul_rozmowy"], *new,
                           *(review_texts(reviewed) if answer["pora_na_przeglad"] and not proposal else []),
-                          *(self._proposal_texts(proposal) if proposal else [])])
+                          *(self._proposal_texts(proposal) if proposal else []),
+                          *(self._poem_texts(poem) if poem else [])])
         except AIError as error:
             with self._lock:
                 if generation == self._generation:
@@ -779,6 +818,10 @@ class Conversation:
                 self.fix_for = []
                 self.status = PRZEKAZ
                 self.log.write("przekaz_start", przekaz=proposal)
+            elif poem:
+                self.poem = poem
+                self.status = ZAPIS
+                self.log.write("wiersz_start", tytul=poem["tytul"], tekst=poem["tekst"])
             elif answer["pora_na_wiadomosc"] and self.kompan.correspondence.new():
                 message = self.kompan.correspondence.new()[0]
                 self.reading = {"etap": "pytanie", "wiadomosc": message["id"], "czesc": 0}
@@ -825,6 +868,8 @@ class Conversation:
                                     "temat": proposal.get("temat", "").strip(),
                                     "dla": [name.strip() for name in proposal["dla"]],
                                     "wiersz": bool(proposal.get("wiersz"))},
+                        "wiersz": {"tytul": (answer.get("wiersz") or {}).get("tytul", "").strip(),
+                                   "tekst": (answer.get("wiersz") or {}).get("tekst", "").strip()},
                         "szukaj": lookup}
             self.log.write("odpowiedz_ai_odrzucona", proba=attempt, problemy=found)
             messages = messages + [
@@ -882,7 +927,7 @@ class Conversation:
     def answer(self, number: int) -> None:
         with self._lock:
             options = self._options()
-            if self.status not in (PYTANIE, PRZEGLAD, PRZEKAZ, CZYTANIE):
+            if self.status not in (PYTANIE, PRZEGLAD, PRZEKAZ, CZYTANIE, ZAPIS):
                 raise ConversationError(f"Teraz nie można odpowiadać (stan: {self.status}).")
             if not 1 <= number <= len(options):
                 raise ConversationError(f"Nie ma opcji {number}.")
@@ -894,7 +939,9 @@ class Conversation:
             if self.status == CZYTANIE:
                 self._reading_answer(chosen)
                 return
-            if self.status != PRZEKAZ:
+            if self.status == ZAPIS:
+                record, sending = self._poem_answer(chosen), []
+            elif self.status != PRZEKAZ:
                 message = chosen if chosen in FIXED else CHOICE + chosen
                 if self.kompan.notes.review_due():
                     message += WAITING.format(len(self.kompan.notes.pending()))
@@ -904,8 +951,9 @@ class Conversation:
                     self.steps[-1]["szukanie"] = {"zapytanie": lookup["zapytanie"], "wynik": None}
                 self._tell(message)
                 return
-            record = self._message_answer(chosen)
-            sending = self.message["wiadomosci"] if self.message and self.message["etap"] == "wynik" else []
+            else:
+                record = self._message_answer(chosen)
+                sending = self.message["wiadomosci"] if self.message and self.message["etap"] == "wynik" else []
         if sending:
             # Wyślij: a moment for the sending (outside the lock), then say how it went
             self.kompan.outbox.wait_tried(sending, SEND_WAIT)
@@ -1224,6 +1272,64 @@ class Conversation:
         self._save()
         return ""
 
+    # --- saving a poem (no AI) ------------------------------------------------
+
+    @staticmethod
+    def _poem(proposal: dict | None) -> dict | None:
+        """The AI's poem to save as a flow to show, or None."""
+        if not (proposal and proposal.get("tekst", "").strip()):
+            return None
+        return {"etap": "pokaz", "tytul": proposal["tytul"], "tekst": proposal["tekst"], "czesc": 0}
+
+    @staticmethod
+    def _poem_texts(poem: dict) -> list[str]:
+        """The screens of the poem: verses kept, the question on the last one."""
+        return parts(f"{poem['tekst']}\n\n{SAVE_ASK.format(poem['tytul'])}", POEM_LINES, verses=True)
+
+    def _poem_screen(self) -> tuple[str, list[str]]:
+        poem = self.poem
+        if poem["etap"] == "zapisany":
+            return poem["wynik"], [NEXT]
+        screens = self._poem_texts(poem)
+        part = min(poem.get("czesc", 0), len(screens) - 1)
+        return screens[part], [NEXT] if part < len(screens) - 1 else [SAVE, FIX, DONT_SAVE]
+
+    def _poem_answer(self, chosen: str) -> str:
+        """Returns a text to record before it is shown ("" - none)."""
+        poem = self.poem
+        if poem["etap"] == "zapisany":  # Dalej after "Zapisałem..."
+            self._poem_end(POEM_SAVED_INFO.format(poem["tytul"]), "zapisz")
+            return ""
+        if chosen == NEXT:  # the next part of the poem
+            screens = self._poem_texts(poem)
+            poem["czesc"] = min(poem.get("czesc", 0) + 1, len(screens) - 1)
+            self._shown()
+            self._save()
+            return screens[poem["czesc"]]
+        if chosen == SAVE:
+            saved, again = self.kompan.poems.save(poem["tytul"], poem["tekst"], self.id)
+            self.log.write("wiersz_zapisany", id=saved["id"], tytul=saved["tytul"], nowa_wersja=again)
+            text = (POEM_SAVED_AGAIN if again else POEM_SAVED).format(poem["tytul"])
+            poem.update(etap="zapisany", wynik=text, id=saved["id"])
+            self._shown()
+            self._save()
+            return text
+        if chosen == FIX:
+            self.poem = None
+            self.log.write("wiersz_koniec", wynik="popraw")
+            self._tell(FIX_POEM)
+            return ""
+        self._poem_end(POEM_NOT_SAVED, "nie")  # DONT_SAVE
+        return ""
+
+    def _poem_end(self, info: str, result: str) -> None:
+        self.info += info
+        self.poem = None
+        self.status = PYTANIE
+        self.log.write("wiersz_koniec", wynik=result)
+        self._shown()
+        self._save()
+
     # --- the review of new entries (no AI) --------------------------------
 
     def _review_entries(self) -> list[dict]:
@@ -1310,7 +1416,7 @@ class Conversation:
             self.log.write("wyjscie", status=self.status)
 
     def can_go_back(self) -> bool:
-        if self.status in (PRZEGLAD, PRZEKAZ, CZYTANIE):
+        if self.status in (PRZEGLAD, PRZEKAZ, CZYTANIE, ZAPIS):
             return False
         active = len(self.steps) - self.folded
         return active >= 2 if self.status == PYTANIE else active >= 1
@@ -1325,6 +1431,8 @@ class Conversation:
             return self._reading_screen()[0]
         if self.status == PRZEKAZ:
             return self._message_screen()[0]
+        if self.status == ZAPIS:
+            return self._poem_screen()[0]
         if self.status == PRZEGLAD:
             return self._review_screen()[0]
         return self.steps[-1]["ai"]["wypowiedz"] if self.status == PYTANIE else ""
@@ -1334,6 +1442,8 @@ class Conversation:
             return self._reading_screen()[1]
         if self.status == PRZEKAZ:
             return self._message_screen()[1]
+        if self.status == ZAPIS:
+            return self._poem_screen()[1]
         if self.status == PRZEGLAD:
             return self._review_screen()[1]
         return shown_options(self.steps[-1]["ai"]) if self.status == PYTANIE else []
@@ -1352,7 +1462,7 @@ class Conversation:
             text, answers = self._text(), self._answers()
             return {
                 "id": self.id,
-                "status": self.status,
+                "status": PRZEKAZ if self.status == ZAPIS else self.status,
                 "tekst": text,
                 "audio": self._audio(text),
                 # The AI's answers (in a column in AP) and the fixed buttons
@@ -1370,4 +1480,4 @@ class Conversation:
             "id": self.id, "status": self.status, "otwarcie": self.opening,
             "streszczone": self.folded, "przeglad": self.review, "przekaz": self.message,
             "poprawa": self.fix_for, "informacja": self.info, "odpowiedz_na": self.reply_to,
-            "czytanie": self.reading, "bez_internetu": self.offline, "kroki": self.steps})
+            "czytanie": self.reading, "wiersz": self.poem, "bez_internetu": self.offline, "kroki": self.steps})
