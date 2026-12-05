@@ -26,6 +26,14 @@ PRICES = {
 # An unknown model (e.g. a server-side fallback) counts at the highest price:
 # better to stop a little early than to pass the limit
 UNKNOWN_PRICE = (10.0, 50.0, 12.50, 1.0)
+# USD per web search, on top of the tokens of the results
+# (platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool, 2026-12-03)
+SEARCH_PRICE = 0.01
+
+
+def searches(usage) -> int:
+    """Web searches made in one answer (usage.server_tool_use)."""
+    return getattr(getattr(usage, "server_tool_use", None), "web_search_requests", 0) or 0
 
 
 def cost(model: str, usage) -> float:
@@ -35,7 +43,8 @@ def cost(model: str, usage) -> float:
     amounts = (usage.input_tokens, usage.output_tokens,
                getattr(usage, "cache_creation_input_tokens", 0) or 0,
                getattr(usage, "cache_read_input_tokens", 0) or 0)
-    return sum(price * amount for price, amount in zip(prices, amounts)) / MILLION
+    return (sum(price * amount for price, amount in zip(prices, amounts)) / MILLION
+            + searches(usage) * SEARCH_PRICE)
 
 
 class Costs:
@@ -45,12 +54,20 @@ class Costs:
         self.now = now
 
     def add(self, model: str, usage) -> None:
-        self.log.write("koszt", model=model, usd=round(cost(model, usage), 6))
+        found = searches(usage)
+        self.log.write("koszt", model=model, usd=round(cost(model, usage), 6),
+                       **({"wyszukiwania": found} if found else {}))
+
+    def _today(self) -> list[dict]:
+        day = self.now().astimezone(ZONE).date()
+        return [e for e in self.log.entries() if datetime.fromisoformat(e["czas"]).astimezone(ZONE).date() == day]
 
     def today(self) -> float:
-        day = self.now().astimezone(ZONE).date()
-        return sum(e["usd"] for e in self.log.entries()
-                   if datetime.fromisoformat(e["czas"]).astimezone(ZONE).date() == day)
+        return sum(e["usd"] for e in self._today())
+
+    def searches_today(self) -> int:
+        """AI answers with a web search today - one per search the user chose."""
+        return sum(1 for e in self._today() if e.get("wyszukiwania"))
 
     def over_limit(self) -> bool:
         return self.today() >= self.limit
@@ -58,9 +75,7 @@ class Costs:
     def answers_left(self, recent: int = 10) -> int | None:
         """About how many AI answers are left today, from the mean of the
         recent ones today; None - no answers today yet (nothing to estimate)."""
-        day = self.now().astimezone(ZONE).date()
-        today = [e["usd"] for e in self.log.entries()
-                 if datetime.fromisoformat(e["czas"]).astimezone(ZONE).date() == day]
+        today = [e["usd"] for e in self._today()]
         if not today:
             return None
         mean = sum(today[-recent:]) / len(today[-recent:])

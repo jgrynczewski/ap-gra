@@ -25,8 +25,8 @@ from kompan.notatki import GUESS, POSTPONE, REVIEW_AT, USER  # noqa: E402
 from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX, FIXED, GOOD,  # noqa: E402
                             INNE_PROPOZYCJE, LIMIT, MORE_PEOPLE, MYSLI, NOBODY, NOT_NOW, POEM_LINES, PRZEGLAD,
                             PRZEKAZ, PYTANIE, REST_GOOD, SEND, SOMETHING_WRONG, THATS_ALL, WINDOW_KEEP,
-                            WINDOW_MAX, WRONG, ZMIEN_TEMAT, ConversationError, Kompan, problems,
-                            review_text, stamp)
+                            WINDOW_MAX, WRONG, ZMIEN_TEMAT, ConversationError, Kompan, private_word,
+                            problems, review_text, stamp)
 from kompan.rozmowa import DONT_SAVE, NEXT, SAVE, ZAPIS  # noqa: E402
 from kompan.poczta import mail_lines  # noqa: E402
 from kompan.wiadomosci import SENT, WAITING, Gmail, People  # noqa: E402
@@ -41,16 +41,19 @@ except ImportError:
     TestClient = None
 
 
-def said(text, *options, title="Mecz", notes=(), review=False, message=None, mail=False, poem=False, save=None):
+def said(text, *options, title="Mecz", notes=(), review=False, message=None, mail=False, poem=False, save=None,
+         search=("", "")):
     """message: (question, text, [names][, greeting[, subject]]) - a proposal to pass something on;
-    poem - the proposal is a poem; save: (title, text) - a poem to save."""
+    poem - the proposal is a poem; save: (title, text) - a poem to save;
+    search: (option, query) - a proposal to look something up."""
     ask, body, names, *rest = message or ("", "", [])
     greeting, subject = (list(rest) + ["", ""])[:2]
     return {"wypowiedz": text, "opcje": list(options), "tytul_rozmowy": title,
             "zapamietaj": [{"tekst": t, "skad": s} for t, s in notes], "pora_na_przeglad": review,
             "pora_na_wiadomosc": mail, "przekaz": {"pytanie": ask, "powitanie": greeting, "tresc": body,
                                                      "temat": subject, "dla": list(names), "wiersz": poem},
-            "wiersz": dict(zip(("tytul", "tekst"), save or ("", "")))}
+            "wiersz": dict(zip(("tytul", "tekst"), save or ("", ""))),
+            "szukaj": {"opcja": search[0], "zapytanie": search[1]}}
 
 
 A1 = said("Cześć. Oglądałeś wczoraj mecz?", "Tak, cały", "Tylko końcówkę", "Nie")
@@ -59,12 +62,12 @@ A3 = said("Co poszło nie tak?", "Obrona", "Sędzia", "Pogoda", "Wszystko")
 SUMMARY = {"streszczenie": "Rozmawiali o meczu."}
 
 
-def make(*answers, limit=5.0, narrator=None, data=None, now=None, send=None):
+def make(*answers, limit=5.0, narrator=None, data=None, now=None, send=None, search_limit=0):
     client = FakeClient(*answers)
     data = data or Path(tempfile.mkdtemp())
     kwargs = {"costs": Costs(data / "koszty.jsonl", limit, now)} if now else {"limit": limit}
     return Kompan(data, AI(client=client), narrator=narrator, run=lambda work: work(), send=send,
-                  **kwargs), client
+                  search_limit=search_limit, **kwargs), client
 
 
 def kinds(conversation):
@@ -1062,6 +1065,153 @@ class PoemsTest(unittest.TestCase):
             self.assertIn("zapisz", api.get("/v1/kompan/health").json()["interface"])
         finally:
             app.state.kompan = old
+
+
+class SearchTest(unittest.TestCase):
+    """Looking something up on the internet (docs/kompan.md -> Sprawdzanie w internecie)."""
+
+    ASK = said("Ogłoszenie gotowe. Gdzie je wywiesić?", "Na uczelni", "W sklepie muzycznym",
+               search=("Sprawdźmy w internecie", "gdzie wywiesić ogłoszenie dla studentów muzyki Kraków"))
+    AFTER = said("Są dwie dobre tablice. Wysłać to komuś?", "Tak", "Nie")
+
+    @staticmethod
+    def found(text="Ogłoszenia wiesza się na tablicy w holu Akademii Muzycznej.", searches=1,
+              urls=("https://www.amuz.krakow.pl/ogloszenia", "https://amuz.krakow.pl/x", "https://forum.pl/a")):
+        cited = [SimpleNamespace(type="web_search_result_location", url=url, title="t") for url in urls]
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="Sprawdzę to."),
+                     SimpleNamespace(type="server_tool_use", name="web_search"),
+                     SimpleNamespace(type="web_search_tool_result", content=[]),
+                     SimpleNamespace(type="text", text=text, citations=cited)],
+            usage=SimpleNamespace(input_tokens=5000, output_tokens=80, cache_read_input_tokens=0,
+                                  server_tool_use=SimpleNamespace(web_search_requests=searches)),
+            stop_reason="end_turn", model="claude-opus-5-5", _request_id="req_search")
+
+    def test_the_proposal_is_one_more_answer(self):
+        kompan, _ = make(self.ASK, search_limit=10)
+        view = kompan.new().view()
+        self.assertEqual(texts(view["opcje"]), ["Na uczelni", "W sklepie muzycznym", "Sprawdźmy w internecie"])
+        self.assertEqual(texts(view["stale"]), FIXED)
+
+    def test_off_no_proposal(self):
+        kompan, _ = make(self.ASK)
+        conversation = kompan.new()
+        self.assertEqual(texts(conversation.view()["opcje"]), ["Na uczelni", "W sklepie muzycznym"])
+        self.assertEqual(conversation.steps[-1]["ai"]["szukaj"], {"opcja": "", "zapytanie": ""})
+
+    def test_search_only_with_the_topic_then_the_result_to_the_conversation(self):
+        kompan, client = make(self.ASK, self.found(), self.AFTER, search_limit=10)
+        kompan.notes.add([{"tekst": "Masz brata Jurka.", "skad": USER}], "x")
+        conversation = kompan.new()
+        conversation.answer(3)
+        self.assertEqual(conversation.view()["tekst"], self.AFTER["wypowiedz"])
+        search = client.calls[1]
+        self.assertEqual(search["tools"][0]["type"], "web_search_20260209")
+        self.assertNotIn("format", search["output_config"])
+        # Only the topic: no notes, no conversation, no system of Kompan
+        self.assertEqual(len(search["messages"]), 1)
+        sent = json.dumps(search, ensure_ascii=False)
+        self.assertIn("gdzie wywiesić ogłoszenie dla studentów muzyki Kraków", sent)
+        self.assertNotIn("Jurka", sent)
+        self.assertNotIn("Ogłoszenie gotowe", sent)
+        last = client.calls[2]["messages"][-1]["content"][0]["text"]
+        self.assertIn("Wybór: Sprawdźmy w internecie", last)
+        self.assertIn("«Ogłoszenia wiesza się na tablicy w holu Akademii Muzycznej.»", last)
+        self.assertIn("Źródła: amuz.krakow.pl, forum.pl.", last)
+        self.assertNotIn("Sprawdzę to", last)
+        self.assertIn("szukanie_wynik", kinds(conversation))
+        # Counted: cost of the search and one search today
+        self.assertEqual(kompan.costs.searches_today(), 1)
+
+    def test_another_answer_does_not_search(self):
+        kompan, client = make(self.ASK, self.AFTER, search_limit=10)
+        kompan.new().answer(1)
+        self.assertEqual(len(client.calls), 2)
+        self.assertNotIn("tools", client.calls[1])
+
+    def test_a_name_or_address_in_the_query_drops_only_the_proposal(self):
+        bad = said("Gdzie?", "Tu", "Tam", search=("Sprawdźmy", "Jurka Kowalskiego adres"))
+        mail = said("Gdzie?", "Tu", "Tam", search=("Sprawdźmy", "jurek@example.com"))
+        kompan, client = make(bad, mail, search_limit=10)
+        (kompan.data / "osoby.json").write_text(json.dumps(
+            {"uzytkownik": "Adam", "osoby": [{"imie": "Jurek", "email": "j@example.com", "wiadomosci": True}]},
+            ensure_ascii=False), encoding="utf-8")
+        conversation = kompan.new()
+        # The answer stays (no second try), without the proposal
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(texts(conversation.view()["opcje"]), ["Tu", "Tam"])
+        self.assertEqual(conversation.steps[-1]["ai"]["szukaj"], {"opcja": "", "zapytanie": ""})
+        self.assertIn("szukanie_pominiete", kinds(conversation))
+        conversation.answer(1)
+        self.assertEqual(texts(conversation.view()["opcje"]), ["Tu", "Tam"])
+        self.assertEqual(len(client.calls), 2)
+
+    def test_names_inflected_but_not_ordinary_words(self):
+        for query, names in (("prezent dla Jurka", ["Jurek"]), ("rozmowa z Kasią", ["Kasia"]),
+                             ("adres pana Kowalskiego", ["Jan Kowalski"]), ("Piotrze", ["Piotr"]),
+                             ("list do Pawła", ["Paweł"]), ("Marek", ["Marek"])):
+            self.assertTrue(private_word(query, names), query)
+        for query, names in (("jak się nazywa ta piosenka", ["Piotr"]),
+                             ("kasa biletowa filharmonia", ["Kasia"]),
+                             ("koncerty w marcu filharmonia", ["Marek"]),
+                             ("Jura krakowsko-częstochowska szlaki", ["Jurek"]),
+                             ("ani jednego koncertu", ["Ania"])):
+            self.assertEqual(private_word(query, names), "", query)
+
+    def test_too_many_answers_with_the_proposal(self):
+        four = said("Gdzie?", "A", "B", "C", "D", search=("Sprawdźmy", "tablice ogłoszeń"))
+        self.assertTrue(any("najwyżej 3 odpowiedzi" in p for p in problems(four, search=True)))
+        self.assertEqual(problems(four), [])  # off - the proposal is ignored
+
+    def test_daily_limit(self):
+        kompan, client = make(self.ASK, self.found(), self.AFTER, self.ASK, search_limit=1)
+        conversation = kompan.new()
+        conversation.answer(3)
+        # The limit used up: the next proposal is not shown
+        conversation.answer(1)
+        self.assertEqual(texts(conversation.view()["opcje"]), ["Na uczelni", "W sklepie muzycznym"])
+
+    def test_limit_reached_between_the_proposal_and_the_choice(self):
+        kompan, client = make(self.ASK, self.AFTER, search_limit=1)
+        conversation = kompan.new()
+        kompan.costs.add("claude-opus-5-5", self.found().usage)  # another conversation searched
+        conversation.answer(3)
+        self.assertEqual(len(client.calls), 2)
+        self.assertIn("limit sprawdzania w internecie", client.calls[1]["messages"][-1]["content"][0]["text"])
+
+    def test_no_internet_then_coming_back_searches_again(self):
+        import anthropic
+        import httpx
+        offline = anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
+        kompan, client = make(self.ASK, offline, self.found(), self.AFTER, search_limit=10)
+        conversation = kompan.new()
+        conversation.answer(3)
+        self.assertEqual(conversation.view()["status"], BLAD)
+        self.assertEqual(conversation.view()["powod"], "internet")
+        conversation.come_back()
+        self.assertEqual(conversation.view()["tekst"], self.AFTER["wypowiedz"])
+        self.assertIn("Akademii Muzycznej", client.calls[3]["messages"][-1]["content"][0]["text"])
+
+    def test_failed_search_is_told(self):
+        kompan, client = make(self.ASK, self.found(text=""), self.AFTER, search_limit=10)
+        conversation = kompan.new()
+        conversation.answer(3)
+        self.assertIn("Nie udało się sprawdzić", client.calls[2]["messages"][-1]["content"][0]["text"])
+
+    def test_back_forgets_the_search(self):
+        kompan, client = make(self.ASK, self.found(), self.AFTER, self.AFTER, search_limit=10)
+        conversation = kompan.new()
+        conversation.answer(3)
+        conversation.back()
+        self.assertNotIn("szukanie", conversation.steps[-1])
+        conversation.answer(1)
+        last = client.calls[3]["messages"][-1]["content"][0]["text"]
+        self.assertNotIn("Wynik wyszukiwania", last)
+
+    def test_cost_of_a_search(self):
+        usage = SimpleNamespace(input_tokens=0, output_tokens=0,
+                                server_tool_use=SimpleNamespace(web_search_requests=2))
+        self.assertAlmostEqual(cost("claude-opus-5-5", usage), 0.02)
 
 
 class CostsTest(unittest.TestCase):
