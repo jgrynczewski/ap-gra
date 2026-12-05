@@ -144,6 +144,19 @@ Szczegóły przyjęte przy kodzie (2026-11-14, do zmiany po testach K7-K8):
 
 **Pomoc techniczna zawsze na liście** (2026-11-23): „Pomoc AbleLab” (`ablelab.contact@gmail.com`) jest dopisywana każdemu użytkownikowi, także bez `osoby.json`. Wpis w pliku z tym samym adresem albo imieniem wygrywa (własny opis, inne imię). Inny adres - `AP_KOMPAN_POMOC` w `.env.kompan`; pusty - bez domyślnej pomocy.
 
+### Wiersze (2026-12-05, zgłoszenie ablelab-plany#33, etap 1)
+
+Skończony wiersz zostaje zapisany jak skończona gra, żeby można było do niego wrócić. Pierwsza umiejętność Kompana (`ablelab-plany/watki/kompan-umiejetnosci.md`).
+
+- AI proponuje zapis w polu `wiersz` (`tytul`, `tekst`: wers w osobnej linii, zwrotki pustą linią, do 2000 znaków); puste `tekst` - nic. Zapis zawsze po zgodzie użytkownika
+- Ekran z kodu, jak przy przekazaniu: wiersz w częściach z **Dalej**, na ostatniej „Zapisać wiersz „…”?” i **Zapisz** / **Popraw** / **Nie zapisuj**. Po Zapisz: „Zapisałem wiersz „…”.” i **Dalej**, potem wypowiedź AI. AI dowiaduje się o wyniku z następnym wyborem („(Wiersz „…” zapisany.)” / „(Wiersz nie został zapisany.)”)
+- **Popraw** wraca do rozmowy: AI dopytuje, co zmienić, i proponuje wiersz jeszcze raz z tym samym tytułem
+- Wewnętrzny stan rozmowy `zapis`; AP dostaje `przekaz` (ten sam rodzaj ekranu: bez stałych odpowiedzi i bez WRÓĆ), więc obecna wersja AP pokazuje go bez zmian
+- Gdy AI w jednej odpowiedzi proponuje i zapis, i przekazanie - pokazany jest tylko zapis (prompt każe przekazanie zaproponować w następnej odpowiedzi)
+- Plik `dane-kompan/wiersze/<id>.json`: `tytul`, `tekst`, `utworzono`, `zmieniono`, `wersje` (poprzednie teksty `[{tekst, data}]`), `rozmowa`, `opublikowany` (na później). Ten sam tytuł zapisany ponownie w tej samej rozmowie - nowa wersja; w innej rozmowie - nowy wiersz
+- API: `GET /v1/kompan/wiersze` (lista od najnowszego), `GET /v1/kompan/wiersze/<id>` (cały wiersz)
+- Dalej: (2) kafel „Wiersze” w AP (lista, czytanie z nagraniami, „Napisz wiersz”, wyślij komuś, popraw z Kompanem), (3) import starych wierszy za zgodą użytkownika
+
 ### Log, koszty, prywatność
 
 - Pełny log, zawsze: każde pytanie, wszystkie opcje, wybrana odpowiedź i wszystkie zapytania do AI. Czyta go tylko osoba techniczna
