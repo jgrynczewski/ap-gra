@@ -36,6 +36,8 @@ from typing import Callable
 
 from engine.log import Log
 
+from .poczta import no_reply
+
 RETRY = 300  # [s] how often waiting messages are sent again
 SMTP_HOST, SMTP_PORT, SMTP_TIMEOUT = "smtp.gmail.com", 465, 30
 
@@ -217,7 +219,14 @@ class Outbox:
             reply: dict | None = None, proposal: str = "", copy: list[dict] = ()) -> list[dict]:
         """reply: {"temat_maila", "message_id", "odnosniki"} of the message answered;
         proposal: the AI's text without the greeting (sent_proposals);
-        copy: [{"imie", "email"}] - in Cc of the mail (a reply to everybody)."""
+        copy: [{"imie", "email"}] - in Cc of the mail (a reply to everybody).
+        Never to an address nobody reads (mailer-daemon@, no-reply@): such
+        people are dropped here, whatever path the message came from."""
+        blocked = [p for p in [*people, *copy] if no_reply(str(p["email"]))]
+        if blocked:
+            self.log.write("wysylka_zablokowana", do=[p["email"] for p in blocked], rozmowa=conversation)
+        people = [p for p in people if p not in blocked]
+        copy = [p for p in copy if p not in blocked]
         added = []
         for n, person in enumerate(people):
             subject, body = mail_text(user, text, title, (reply or {}).get("temat_maila", ""))
