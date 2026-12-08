@@ -568,6 +568,43 @@ class ReplyTest(unittest.TestCase):
             conversation.answer(1)  # Wyślij
             self.assertEqual(mailbox.mails[0][:2], ("jurek@example.com", "Re: Ciocia"))
 
+    def test_never_back_to_a_machine(self):
+        # A mail from mailer-daemon not taken for a bounce: the letter goes to the person chosen
+        for names in (["Jurek"], [], ["Mail Delivery Subsystem"]):
+            answer = ("Wysłać Jurkowi?", "Mój list nie doszedł.", names, "Cześć Jurku,", "List nie doszedł")
+            kompan, client, mailbox = setup(said("Co robimy?", "Dam znać Jurkowi", "Nic"),
+                                            said("Dobrze.", "OK", "Dalej", message=answer),
+                                            said("Dobrze.", "OK", "Dalej", message=answer[:2] + (["Jurek"],)
+                                                 + answer[3:]))
+            message = kompan.correspondence.receive(mail(sender="mailer-daemon@example.com", auth=None,
+                                                         name="Mail Delivery Subsystem", subject="Undelivered",
+                                                         body="Your message could not be delivered."))
+            conversation = kompan.reply(message)
+            conversation.answer(1)  # Dam znać Jurkowi
+            view = conversation.view()
+            self.assertEqual((view["status"], view["tekst"]), (PRZEKAZ, "Wysłać Jurkowi?"), names)
+            self.assertIn("Jurek", texts(view["opcje"]))  # chosen like a new message, never the machine
+            self.assertNotIn("Mail Delivery Subsystem", texts(view["opcje"]))
+            conversation.answer(texts(view["opcje"]).index("Jurek") + 1)
+            conversation.answer(texts(conversation.view()["opcje"]).index("To wszystko") + 1)
+            conversation.answer(texts(conversation.view()["opcje"]).index(SEND) + 1)
+            self.assertEqual([m[0] for m in mailbox.mails], ["jurek@example.com"])
+            self.assertNotIn("In-Reply-To", mailbox.headers[0])
+            if names == ["Mail Delivery Subsystem"]:  # the machine is not someone a letter can go to
+                self.assertIn("pole przekaz.dla: tylko osoby z listy",
+                              client.calls[2]["messages"][-1]["content"][0]["text"])
+
+    def test_the_outbox_drops_machines(self):
+        kompan, _, mailbox = setup()
+        queued = kompan.outbox.add("Radek", [{"imie": "Poczta", "email": "postmaster@example.com"},
+                                             {"imie": "Jurek", "email": "jurek@example.com"}],
+                                   "Treść.", "r1", copy=[{"imie": "Nikt", "email": "no-reply@example.com"}])
+        self.assertEqual([m["email"] for m in queued], ["jurek@example.com"])
+        self.assertNotIn("Cc", queued[0]["naglowki"])
+        self.assertEqual([m[0] for m in mailbox.mails], ["jurek@example.com"])
+        self.assertEqual(kompan.outbox.add("Radek", [{"imie": "Poczta", "email": "mailer-daemon@example.com"}],
+                                           "Treść.", "r1"), [])
+
     def test_no_greeting_when_the_thread_goes_on(self):
         kompan, client, _ = setup(said("Co dopiszesz?", "Że przyjdę", "Nic"))
         message = kompan.correspondence.receive(mail())

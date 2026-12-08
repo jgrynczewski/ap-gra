@@ -29,7 +29,8 @@ from kreator.rozmowa import audio_of, new_id
 
 from .koszty import Costs
 from .notatki import GUESS, MAX_NEW, NOTE_CHARS, REVIEW_MAX, USER, Notes
-from .poczta import CLOSED, FROM, NEW as NEW_MAIL, TO, WAITING as MAIL_WAITING, Checker, Correspondence, parts, writer
+from .poczta import (CLOSED, FROM, NEW as NEW_MAIL, TO, WAITING as MAIL_WAITING, Checker, Correspondence, no_reply,
+                     parts, writer)
 from .skrzynka import (FORWARD, LATER, NEXT, NO_REPLY, REPLY, CLOSED_TEXT, TEXTS as MAIL_TEXTS, Mailbox, Reader, pages,
                        people_count, postponed_news)
 from .wiadomosci import SENT, Outbox, People
@@ -1020,7 +1021,7 @@ class Conversation:
         meant = [name.strip() for name in proposal["dla"] if name.strip()]
         everybody = self._reply_people()
         name = self.reply_to["osoba"] if self.reply_to else ""
-        if self.reply_to and proposal["tresc"] and self.kompan.messages_on and set(meant) <= set(everybody) \
+        if everybody and proposal["tresc"] and self.kompan.messages_on and set(meant) <= set(everybody) \
                 and (not meant or name in meant):
             # An answer in a topic, written to its sender (and maybe the others): straight to the
             # confirmation. A letter written to someone else - also to one who only got a copy
@@ -1050,8 +1051,10 @@ class Conversation:
         return flow
 
     def _reply_people(self) -> list[str]:
-        """The people of the topic being answered: the sender first, then who else got it."""
-        if not self.reply_to:
+        """The people of the topic being answered: the sender first, then who else got it.
+        None when the sender is a machine (mailer-daemon@...): a letter then goes as
+        a new message to someone on the list, never back to the machine."""
+        if not self.reply_to or no_reply(self.reply_to.get("email", "")):
             return []
         return [self.reply_to["osoba"], *[o["imie"] for o in self.reply_to.get("inni", [])]]
 
