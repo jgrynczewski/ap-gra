@@ -232,6 +232,8 @@ LIST_ASK = "Kto z listy?"
 NOT_LISTED = "Nikt z listy"
 LIST_CHOSEN = FROM_LIST + ": {}"
 LIST_NONE = FROM_LIST + ", ale nikogo z listy nie wybrano"
+# Someone on the list without "wiadomosci": the AI must not propose a letter to them
+LIST_NO_LETTERS = " (Do tej osoby nie można wysłać listu: nie ma jej wśród odbiorców wiadomości.)"
 # Summing up a letter before it is written; after "Nie" the AI starts over
 NO = "Nie"
 SUMMARY_ANSWERS = {
@@ -1453,7 +1455,14 @@ class Conversation:
         self.choosing = None
         self.status = PYTANIE
         self.log.write("lista_osob_wybor", osoba="" if chosen == NOT_LISTED else chosen)
-        self._choose(CHOICE + (LIST_NONE if chosen == NOT_LISTED else LIST_CHOSEN.format(chosen)))
+        if chosen == NOT_LISTED:
+            message = LIST_NONE
+        else:
+            message = LIST_CHOSEN.format(chosen)
+            reachable = self.kompan.message_people() + self._reply_people()
+            if self.kompan.message_people() and chosen not in reachable:
+                message += LIST_NO_LETTERS
+        self._choose(CHOICE + message)
         return []
 
     def _review_entries(self) -> list[dict]:

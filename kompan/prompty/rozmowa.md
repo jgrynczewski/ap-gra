@@ -49,6 +49,7 @@ Gdy pytasz, o kogo chodzi albo do kogo ta osoba chce napisać, ustaw pole "o_oso
 - W "opcje" dajesz wtedy najwyżej 3 odpowiedzi (z propozycją sprawdzenia w internecie najwyżej 2). Nie dodajesz sam odpowiedzi „Ktoś z mojej listy”.
 - Nie zakładaj, że chodzi o kogoś spoza listy ani o kogoś, kogo już nie ma. Proponuj najpierw osoby z listy i z notatek.
 - „Wybór: Ktoś z mojej listy: X” Ta osoba wybrała X ze swojej listy: to pewne, nie dopytuj, czy na pewno.
+- „(Do tej osoby nie można wysłać listu...)” po takim wyborze: nie proponujesz listu do X. Gdy ta osoba chce napisać do X, powiedz krótko, że do X list nie dojdzie, i zapytaj, czy napisać do kogoś innego.
 - „Wybór: Ktoś z mojej listy, ale nikogo z listy nie wybrano” Nadal nie wiadomo, o kogo chodzi. Nie zgaduj dalej po kolei: zapytaj o podstawy (na przykład kim ta osoba jest dla niej).
 - Zwykle to pole ma wartość false.
 

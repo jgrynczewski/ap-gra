@@ -28,7 +28,7 @@ from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX,
                             WINDOW_MAX, WRONG, ZMIEN_TEMAT, ConversationError, Kompan, private_word,
                             problems, review_text, stamp)
 from kompan.rozmowa import DONT_SAVE, NEXT, SAVE, ZAPIS  # noqa: E402
-from kompan.rozmowa import FROM_LIST, LIST_ASK, LISTA, NOT_LISTED  # noqa: E402
+from kompan.rozmowa import FROM_LIST, LIST_ASK, LIST_NO_LETTERS, LISTA, NOT_LISTED  # noqa: E402
 from kompan.poczta import mail_lines  # noqa: E402
 from kompan.wiadomosci import SENT, WAITING, Gmail, People  # noqa: E402
 from kreator.ai import AI  # noqa: E402
@@ -1175,6 +1175,20 @@ class PersonListTest(unittest.TestCase):
         conversation.answer(3)  # Nikt z listy
         self.assertTrue(client.calls[1]["messages"][-1]["content"][0]["text"].endswith(
             "Wybór: Ktoś z mojej listy, ale nikogo z listy nie wybrano"))
+
+    def test_someone_who_gets_no_letters(self):
+        for number, name, added in ((2, "Ewa", LIST_NO_LETTERS), (1, "Ola", "")):
+            data = Path(tempfile.mkdtemp())
+            (data / "osoby.json").write_text(json.dumps({"uzytkownik": "Radek", "osoby": [
+                {"imie": "Ola", "email": "ola@example.com", "wiadomosci": True},
+                {"imie": "Ewa", "email": "ewa@example.com", "wiadomosci": False}]}), encoding="utf-8")
+            kompan, client = make(WHO, A2, data=data, send=Mailbox())
+            conversation = kompan.new()
+            conversation.answer(4)
+            self.assertEqual(texts(conversation.view()["opcje"]), ["Ola", "Ewa", NOT_LISTED])
+            conversation.answer(number)  # Ewa is on the list, but gets no letters
+            self.assertTrue(client.calls[1]["messages"][-1]["content"][0]["text"].endswith(
+                "Wybór: Ktoś z mojej listy: " + name + added))
 
     def test_the_list_survives_a_restart(self):
         kompan, _ = self.make(WHO)
