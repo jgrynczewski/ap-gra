@@ -28,11 +28,12 @@ from kreator.ai import AI, AICancelled, AIError
 from kreator.rozmowa import audio_of, new_id
 
 from .koszty import Costs
-from .notatki import GUESS, MAX_NEW, NOTE_CHARS, REVIEW_MAX, USER, Notes
+from .notatki import GUESS, MAX_NEW, NOTE_CHARS, REVIEW_MAX, USER, Notes, day
 from .poczta import (CLOSED, FROM, NEW as NEW_MAIL, TO, WAITING as MAIL_WAITING, Checker, Correspondence, no_reply,
                      parts, writer)
 from .skrzynka import (FORWARD, LATER, NEXT, NO_REPLY, REPLY, CLOSED_TEXT, TEXTS as MAIL_TEXTS, Mailbox, Reader, pages,
                        people_count, postponed_news)
+from .stan import Source, State, changes_text
 from .wiadomosci import SENT, Outbox, People
 from .wiersze import Poems
 
@@ -54,6 +55,13 @@ SCHEMA = {
             "additionalProperties": False}},
         # A good moment to show the review of new entries
         "pora_na_przeglad": {"type": "boolean"},
+        # Notes the state has closed (docs/kompan.md -> Pamięć): their ids and,
+        # if needed, a new text instead; the user decides on a review screen
+        "nieaktualne": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"id": {"type": "string"}, "zamiast": {"type": "string"}},
+            "required": ["id", "zamiast"],
+            "additionalProperties": False}},
         # A good moment to tell about a new message from someone (docs/kompan.md -> Poczta przychodząca)
         "pora_na_wiadomosc": {"type": "boolean"},
         # A proposal to pass something on (docs/kompan.md -> Wiadomości); empty "tresc" - none
@@ -81,8 +89,8 @@ SCHEMA = {
             "required": ["opcja", "zapytanie"],
             "additionalProperties": False},
     },
-    "required": ["wypowiedz", "opcje", "tytul_rozmowy", "zapamietaj", "pora_na_przeglad", "pora_na_wiadomosc",
-                 "przekaz", "wiersz", "szukaj"],
+    "required": ["wypowiedz", "opcje", "tytul_rozmowy", "zapamietaj", "pora_na_przeglad", "nieaktualne",
+                 "pora_na_wiadomosc", "przekaz", "wiersz", "szukaj"],
     "additionalProperties": False,
 }
 SUMMARY_SCHEMA = {
@@ -134,6 +142,14 @@ REVIEW_ASK = "Zgadza się?"
 REVIEW_ONE = "Zapamiętałem: "
 ALL_GOOD, SOMETHING_WRONG, NOT_NOW = "Wszystko dobrze", "Coś jest źle", "Nie teraz"
 GOOD, WRONG, REST_GOOD = "Dobrze", "To nieprawda, usuń", "Reszta jest dobra"
+# A note the state has closed (field "nieaktualne"): one screen per note
+CLOSE_NOTE = "Ta notatka jest już nieaktualna:\n{}\n\nUsunąć ją?"
+REPLACE_NOTE = "Ta notatka jest już nieaktualna:\n{}\n\nZamiast niej:\n{}\n\nZamienić?"
+CLOSE_YES, CLOSE_KEEP = "Tak", "Zostaw"
+NOTE_CLOSED = " (Notatka „{}” usunięta: sprawa się zamknęła.)"
+NOTE_KEPT = " (Notatka „{}” zostaje, ta osoba tak wybrała: nie proponuj jej usunięcia.)"
+# The state for the AI: the latest messages sent
+RECENT_SENT = 5
 
 # Passing something on: screens made by the code, no AI
 # The message with its greeting must fit the screen with the recipients and "Wysłać?"
@@ -235,6 +251,7 @@ INTERFACE = {
     "nie_teraz": NOT_NOW,
     "dobrze": GOOD,
     "reszta_dobra": REST_GOOD,
+    "zostaw": CLOSE_KEEP,
     "nikomu": NOBODY,
     "komu_odpowiedziec": WHO_REPLY,
     "tak": YES,
@@ -335,13 +352,14 @@ def shown_options(answer: dict) -> list[str]:
 
 
 def problems(answer: dict, people: list[str] = (), sent: list[str] = (),
-             search: bool = False) -> list[str]:
+             search: bool = False, note_ids: list[str] = ()) -> list[str]:
     """What breaks the rules in a (schema-valid) AI answer; [] = fine.
     people - who messages can go to (with nobody, a proposal is ignored);
     sent - the texts already sent from this conversation (not again);
     search - looking something up is possible now (otherwise a proposal is
     ignored). A name in the search query is not a problem here: the proposal
-    is dropped (Conversation._valid_answer), the conversation goes on."""
+    is dropped (Conversation._valid_answer), the conversation goes on.
+    note_ids - the ids of the notes now (field nieaktualne)."""
     found = []
     text = answer["wypowiedz"].strip()
     if not text:
@@ -368,6 +386,14 @@ def problems(answer: dict, people: list[str] = (), sent: list[str] = (),
     for note in notes:
         if not 1 <= len(note["tekst"].strip()) <= NOTE_CHARS:
             found.append(f"wpis {note['tekst']!r} musi mieć od 1 do {NOTE_CHARS} znaków")
+    closed = answer.get("nieaktualne", [])
+    if len(closed) > MAX_NEW:
+        found.append(f"najwyżej {MAX_NEW} notatki w polu nieaktualne")
+    for item in closed:
+        if item["id"].strip() not in note_ids:
+            found.append(f"pole nieaktualne: nie ma notatki o id {item['id']!r}")
+        if len(item.get("zamiast", "").strip()) > NOTE_CHARS:
+            found.append(f"pole nieaktualne.zamiast: najwyżej {NOTE_CHARS} znaków")
     proposal = answer.get("przekaz") or {}
     if people and proposal.get("tresc", "").strip():
         ask = proposal["pytanie"].strip()
@@ -440,6 +466,13 @@ def review_text(texts: list[str]) -> str:
     return "\n".join([REVIEW_LIST, *texts]) + "\n\n" + REVIEW_ASK
 
 
+def close_text(item: dict) -> str:
+    """The review screen of a note to close: {"id", "tekst", "zamiast"}."""
+    if item["zamiast"]:
+        return REPLACE_NOTE.format(item["tekst"], item["zamiast"])
+    return CLOSE_NOTE.format(item["tekst"])
+
+
 def review_texts(texts: list[str]) -> list[str]:
     """Everything a review of these entries can show - recorded before it is shown."""
     return [review_text(texts), *(REVIEW_ONE + text for text in texts)]
@@ -491,6 +524,7 @@ class Kompan:
         self.mailbox = Mailbox(self.correspondence, self.reply)
         self.checker = Checker(fetch, self.correspondence, self.record_message) if fetch else None
         self.poems = Poems(data)
+        self.state = State(data, self.state_sources())
         self.conversations_dir = data / "rozmowy"
         self.conversations_dir.mkdir(parents=True, exist_ok=True)
         self._conversations: dict[str, Conversation] = {}
@@ -510,14 +544,40 @@ class Kompan:
 
     def system(self) -> list[dict]:
         start = self.start_notes()
-        known = ("## Co wiesz o tej osobie\n\n"
+        known = (f"{self.state_for_ai()}\n\n"
+                 "## Pamięć (może być nieaktualna)\n\n"
                  + (f"Notatki startowe:\n{start}\n\n" if start else "")
-                 + "Twoje notatki (pole zapamietaj) są zawsze na końcu ostatniej wiadomości.\n\n"
-                 f"## Streszczenie wcześniejszych rozmów\n\n{self.summary() or 'To Wasza pierwsza rozmowa.'}\n\n"
-                 f"## Komu możesz coś przekazać (pole przekaz)\n\n{self.people_for_ai()}")
-        # The cache ends here: the rules and what is known change rarely
+                 + "Twoje notatki (pole zapamietaj) są zawsze na końcu ostatniej wiadomości, z dniem zapisu.\n\n"
+                 f"### Streszczenie wcześniejszych rozmów\n\n{self.summary() or 'To Wasza pierwsza rozmowa.'}")
+        # The cache ends here: the rules, the state and what is known change rarely
         return [{"type": "text", "text": PROMPT},
                 {"type": "text", "text": known, "cache_control": {"type": "ephemeral"}}]
+
+    # --- the state: what the code knows for sure (kompan/stan.py) --------
+
+    def state_sources(self) -> list[Source]:
+        """Everything the AI hears about at the start, when it changed."""
+        return [
+            Source("kontakty", lambda: {p["email"].strip().lower(): p["imie"]
+                                        for p in (self.people.for_messages() if self.messages_on else [])},
+                   "Nowa osoba na liście „Komu możesz coś przekazać”: {}.",
+                   "Nie ma już na liście „Komu możesz coś przekazać”: {}."),
+            Source("wyslane", lambda: {m["id"]: self.sent_text(m) for m in self.outbox.sent()},
+                   "Wysłana wiadomość {}."),
+        ]
+
+    @staticmethod
+    def sent_text(message: dict) -> str:
+        return f"do: {message['do']}, temat „{message['temat']}”, {day(message.get('wyslana', ''))}"
+
+    def state_for_ai(self) -> str:
+        sent = self.outbox.sent()[-RECENT_SENT:]
+        return ("## Stan (pewne)\n\n"
+                "To system wie na pewno i jest aktualne teraz. Gdy notatka albo streszczenie mówi coś innego, "
+                "prawdziwy jest stan.\n\n"
+                f"### Komu możesz coś przekazać (pole przekaz)\n\n{self.people_for_ai()}\n\n"
+                "### Ostatnio wysłane wiadomości\n\n"
+                + ("\n".join(f"- {self.sent_text(m)}" for m in reversed(sent)) or "Jeszcze żadnej."))
 
     def message_people(self) -> list[str]:
         """Who the AI may propose; nobody without the mail account."""
@@ -613,7 +673,8 @@ class Kompan:
             conversation = Conversation(self.conversations_dir / new_id(), self)
             self._conversations[conversation.id] = conversation
             conversation.reply_to = reply
-            conversation.start(opening)
+            changes, conversation.snapshot = self.state.changes()
+            conversation.start(opening, changes_text(changes))
             return conversation
 
     # --- correspondence ----------------------------------------------------
@@ -682,7 +743,8 @@ class Kompan:
             if upto <= start or self.costs.over_limit():
                 return
             exchanges = "\n\n".join(conversation.exchange(step) for step in conversation.steps[start:upto])
-            message = (f"Dotychczasowe streszczenie:\n{self.summary() or '(jeszcze puste)'}\n\n"
+            message = (f"{self.state_for_ai()}\n\n"
+                       f"Dotychczasowe streszczenie:\n{self.summary() or '(jeszcze puste)'}\n\n"
                        f"Nowy fragment rozmowy:\n{exchanges}")
             try:
                 answer = self.ai.ask(conversation.log, "streszczenie", SUMMARY_PROMPT,
@@ -717,6 +779,8 @@ class Conversation:
         self.fix_for: list[str] = []  # after Popraw: the recipients of the next proposal
         self.info = ""  # for the AI with the next choice: what happened to a message
         self.reply_to: dict | None = None  # the topic a proposal answers (Kompan.reply_context)
+        self.snapshot: dict | None = None  # the state told at the start - saved after the first answer
+        self.kept: list[str] = []  # notes the user chose to keep (Zostaw): not proposed again
         # A message from someone read during the conversation: {"etap": "pytanie" | "czytaj" |
         # "info", "wiadomosc": id, "czesc": part}
         self.reading: dict | None = None
@@ -735,6 +799,7 @@ class Conversation:
             self.info = saved.get("informacja", "")
             self.reply_to, self.reading = saved.get("odpowiedz_na"), saved.get("czytanie")
             self.poem = saved.get("wiersz")
+            self.kept = saved.get("zostawione", [])
             self.offline = saved.get("bez_internetu", False)
 
     # --- the AI in the background ---------------------------------------
@@ -785,6 +850,7 @@ class Conversation:
             new = notes.new_texts(answer["zapamietaj"])
             # What a review would show if it starts now (the oldest waiting entries)
             reviewed = ([e["tekst"] for e in notes.pending()] + new)[:REVIEW_MAX]
+            closing = self._closing(answer["nieaktualne"])
             # One screen made by the code at a time: saving a poem first, passing on in a later answer
             poem = self._poem(answer.get("wiersz"))
             proposal = None if poem else self._proposal(answer["przekaz"])
@@ -793,6 +859,7 @@ class Conversation:
                 self._record([self._mail_question(offered)])
             self._record([answer["wypowiedz"], *shown_options(answer), RETURN_LABEL + answer["tytul_rozmowy"], *new,
                           *(review_texts(reviewed) if answer["pora_na_przeglad"] and not proposal else []),
+                          *(close_text(item) for item in closing),
                           *(self._proposal_texts(proposal) if proposal else []),
                           *(self._poem_texts(poem) if poem else [])])
         except AIError as error:
@@ -814,6 +881,10 @@ class Conversation:
                 self.log.write("odpowiedz_ai_pominieta", powod="użytkownik wrócił")
                 return
             self.steps.append({"ai": answer, "wybor": None})
+            if self.snapshot is not None:
+                # The AI has heard about the changes: the next conversation starts from here
+                self.kompan.state.save(self.snapshot)
+                self.snapshot = None
             added = notes.add(answer["zapamietaj"], self.id)
             if added:
                 self.log.write("zapamietane", wpisy=added)
@@ -836,6 +907,10 @@ class Conversation:
                 self.status = CZYTANIE
                 self.log.write("wiadomosc_w_rozmowie", id=message["id"], osoba=message["osoba"],
                                odlozona=postponed)
+            elif closing:
+                self.review = {"etap": "zamknij", "zamknij": closing, "i": 0}
+                self.status = PRZEGLAD
+                self.log.write("zamkniecie_start", notatki=closing)
             elif answer["pora_na_przeglad"] and notes.review_due():
                 entries = notes.pending()[:REVIEW_MAX]
                 self.review = {"wpisy": [e["id"] for e in entries], "etap": "lista", "i": 0}
@@ -852,7 +927,8 @@ class Conversation:
                                         self.kompan.with_notes(messages), SCHEMA, cancelled=cancelled)
             search = self.kompan.search_on()
             found = problems(answer, self.kompan.message_people() + self._reply_people(),
-                             self.kompan.outbox.sent_proposals(self.id), search)
+                             self.kompan.outbox.sent_proposals(self.id), search,
+                             [e["id"] for e in self.kompan.notes.entries()])
             if not found:
                 proposal = answer["przekaz"]
                 lookup = answer.get("szukaj") or NO_SEARCH
@@ -870,6 +946,8 @@ class Conversation:
                         "zapamietaj": [{"tekst": n["tekst"].strip(), "skad": n["skad"]}
                                        for n in answer.get("zapamietaj", [])],
                         "pora_na_przeglad": bool(answer.get("pora_na_przeglad")),
+                        "nieaktualne": [{"id": item["id"].strip(), "zamiast": item.get("zamiast", "").strip()}
+                                        for item in answer.get("nieaktualne", [])],
                         "pora_na_wiadomosc": bool(answer.get("pora_na_wiadomosc")),
                         "przekaz": {"pytanie": proposal["pytanie"].strip(),
                                     "powitanie": proposal.get("powitanie", "").strip(),
@@ -925,11 +1003,13 @@ class Conversation:
 
     # --- what AP does -----------------------------------------------------
 
-    def start(self, opening: str = "") -> None:
+    def start(self, opening: str = "", changes: str = "") -> None:
+        """changes - what changed since the last conversation (kompan/stan.py)."""
         with self._lock:
             waiting = sorted({m["do"] for m in self.kompan.outbox.waiting() if m["proby"]})
             self.opening = f"{stamp()} {opening or START}" + (
                 f" (Wciąż nie udało się wysłać wiadomości do: {', '.join(waiting)}.)" if waiting else "")
+            self.opening += changes
             self.log.write("start")
             self._ask(before=lambda: self.kompan.fold_finished(self))
 
@@ -1369,7 +1449,42 @@ class Conversation:
     def _review_entries(self) -> list[dict]:
         return self.kompan.notes.get(self.review["wpisy"])
 
+    def _closing(self, proposed: list[dict]) -> list[dict]:
+        """The notes to close from an AI answer, with their texts; the ones the
+        user chose to keep in this conversation are not shown again."""
+        found = {e["id"]: e for e in self.kompan.notes.entries()}
+        closing, seen = [], set()
+        for item in proposed:
+            if item["id"] in found and item["id"] not in self.kept and item["id"] not in seen:
+                seen.add(item["id"])
+                closing.append({"id": item["id"], "tekst": found[item["id"]]["tekst"], "zamiast": item["zamiast"]})
+        return closing
+
+    def _close_answer(self, chosen: str) -> None:
+        notes = self.kompan.notes
+        item = self.review["zamknij"][self.review["i"]]
+        if chosen == CLOSE_YES:
+            removed = notes.remove(item["id"], rejected=False)
+            if item["zamiast"]:
+                # The user has just confirmed the new text
+                notes.confirm([e["id"] for e in notes.add([{"tekst": item["zamiast"], "skad": USER}], self.id)])
+            self.log.write("notatka_zamknieta", wpis=removed, zamiast=item["zamiast"])
+            self.info += NOTE_CLOSED.format(item["tekst"])
+        else:  # Zostaw
+            self.kept.append(item["id"])
+            self.log.write("notatka_zostaje", id=item["id"])
+            self.info += NOTE_KEPT.format(item["tekst"])
+        self.review["i"] += 1
+        if self.review["i"] >= len(self.review["zamknij"]):
+            self.review = None
+            self.status = PYTANIE
+            self.log.write("przeglad_koniec")
+        self._shown()
+        self._save()
+
     def _review_screen(self) -> tuple[str, list[str]]:
+        if self.review["etap"] == "zamknij":
+            return close_text(self.review["zamknij"][self.review["i"]]), [CLOSE_YES, CLOSE_KEEP]
         entries = self._review_entries()
         if self.review["etap"] == "lista":
             return review_text([e["tekst"] for e in entries]), [ALL_GOOD, SOMETHING_WRONG, NOT_NOW]
@@ -1379,6 +1494,9 @@ class Conversation:
         return text, [GOOD, WRONG] + ([] if last else [REST_GOOD])
 
     def _review_answer(self, chosen: str) -> None:
+        if self.review["etap"] == "zamknij":
+            self._close_answer(chosen)
+            return
         notes = self.kompan.notes
         ids = self.review["wpisy"]
         i = self.review["i"]
@@ -1514,4 +1632,5 @@ class Conversation:
             "id": self.id, "status": self.status, "otwarcie": self.opening,
             "streszczone": self.folded, "przeglad": self.review, "przekaz": self.message,
             "poprawa": self.fix_for, "informacja": self.info, "odpowiedz_na": self.reply_to,
-            "czytanie": self.reading, "wiersz": self.poem, "bez_internetu": self.offline, "kroki": self.steps})
+            "czytanie": self.reading, "wiersz": self.poem, "zostawione": self.kept, "bez_internetu": self.offline,
+            "kroki": self.steps})

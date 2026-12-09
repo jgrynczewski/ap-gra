@@ -270,6 +270,10 @@ class Outbox:
     def waiting(self) -> list[dict]:
         return [m for m in self._all() if m["stan"] == WAITING]
 
+    def sent(self) -> list[dict]:
+        """The messages that went out, the oldest first."""
+        return sorted((m for m in self._all() if m["stan"] == SENT), key=lambda m: m.get("wyslana", ""))
+
     def sent_proposals(self, conversation: str) -> list[str]:
         """The AI's texts already sent (or queued) from this conversation."""
         return [m["propozycja"] for m in self._all() if m["rozmowa"] == conversation and m.get("propozycja")]
