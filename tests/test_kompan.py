@@ -28,6 +28,7 @@ from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX,
                             WINDOW_MAX, WRONG, ZMIEN_TEMAT, ConversationError, Kompan, private_word,
                             problems, review_text, stamp)
 from kompan.rozmowa import DONT_SAVE, NEXT, SAVE, ZAPIS  # noqa: E402
+from kompan.rozmowa import FROM_LIST, LIST_ASK, LIST_NO_LETTERS, LISTA, NOT_LISTED  # noqa: E402
 from kompan.poczta import mail_lines  # noqa: E402
 from kompan.wiadomosci import SENT, WAITING, Gmail, People  # noqa: E402
 from kreator.ai import AI  # noqa: E402
@@ -42,10 +43,11 @@ except ImportError:
 
 
 def said(text, *options, title="Mecz", notes=(), review=False, message=None, mail=False, poem=False, save=None,
-         search=("", "")):
+         search=("", ""), person=False, summary=False):
     """message: (question, text, [names][, greeting[, subject]]) - a proposal to pass something on;
     poem - the proposal is a poem; save: (title, text) - a poem to save;
-    search: (option, query) - a proposal to look something up."""
+    search: (option, query) - a proposal to look something up;
+    person - the question is about a person; summary - a letter summed up."""
     ask, body, names, *rest = message or ("", "", [])
     greeting, subject = (list(rest) + ["", ""])[:2]
     return {"wypowiedz": text, "opcje": list(options), "tytul_rozmowy": title,
@@ -53,7 +55,7 @@ def said(text, *options, title="Mecz", notes=(), review=False, message=None, mai
             "pora_na_wiadomosc": mail, "przekaz": {"pytanie": ask, "powitanie": greeting, "tresc": body,
                                                      "temat": subject, "dla": list(names), "wiersz": poem},
             "wiersz": dict(zip(("tytul", "tekst"), save or ("", ""))),
-            "szukaj": {"opcja": search[0], "zapytanie": search[1]}}
+            "szukaj": {"opcja": search[0], "zapytanie": search[1]}, "o_osobe": person, "podsumowanie": summary}
 
 
 A1 = said("Cześć. Oglądałeś wczoraj mecz?", "Tak, cały", "Tylko końcówkę", "Nie")
@@ -1124,6 +1126,122 @@ class PoemsTest(unittest.TestCase):
             self.assertIn("zapisz", api.get("/v1/kompan/health").json()["interface"])
         finally:
             app.state.kompan = old
+
+
+# Made-up people: more than fit one screen of the list
+FRIENDS = ["Ola", "Bartek", "Celina", "Darek", "Ewa"]
+WHO = said("Do kogo chcesz napisać?", "Do brata", "Do sąsiadki", "Do kogoś z pracy", person=True)
+SUMMED_UP = said("Czyli list do Darka o nowym rowerze, tak?", "A", "B", summary=True)
+
+
+class PersonListTest(unittest.TestCase):
+    """Who the user means: the whole list of people, page by page (no guessing)."""
+
+    def make(self, *answers, names=FRIENDS):
+        data = Path(tempfile.mkdtemp())
+        people(data, *names)
+        return make(*answers, data=data)
+
+    def test_the_list_is_the_last_answer(self):
+        kompan, _ = self.make(WHO)
+        view = kompan.new().view()
+        self.assertEqual(texts(view["opcje"]), WHO["opcje"] + [FROM_LIST])
+        self.assertEqual(texts(view["stale"]), FIXED)
+
+    def test_choose_from_the_second_page(self):
+        kompan, client = self.make(WHO, A2)
+        conversation = kompan.new()
+        conversation.answer(4)  # Ktoś z mojej listy
+        view = conversation.view()
+        # AP knows this kind of screen as "przekaz": no fixed buttons, no WRÓĆ
+        self.assertEqual((conversation.status, view["status"], view["tekst"]), (LISTA, PRZEKAZ, LIST_ASK))
+        self.assertEqual(texts(view["opcje"]), ["Ola", "Bartek", MORE_PEOPLE, NOT_LISTED])
+        self.assertEqual(view["stale"], [])
+        self.assertFalse(view["mozna_wrocic"])
+        self.assertEqual(len(client.calls), 1)  # no AI for the list
+        conversation.answer(3)  # Inne osoby
+        self.assertEqual(texts(conversation.view()["opcje"]), ["Celina", "Darek", MORE_PEOPLE, NOT_LISTED])
+        conversation.answer(2)  # Darek
+        self.assertTrue(client.calls[1]["messages"][-1]["content"][0]["text"].endswith(
+            "Wybór: Ktoś z mojej listy: Darek"))
+        self.assertEqual(conversation.view()["tekst"], A2["wypowiedz"])
+        self.assertIn("lista_osob_wybor", kinds(conversation))
+
+    def test_nobody_from_the_list(self):
+        kompan, client = self.make(WHO, A2, names=["Ola", "Bartek"])
+        conversation = kompan.new()
+        conversation.answer(4)
+        self.assertEqual(texts(conversation.view()["opcje"]), ["Ola", "Bartek", NOT_LISTED])
+        conversation.answer(3)  # Nikt z listy
+        self.assertTrue(client.calls[1]["messages"][-1]["content"][0]["text"].endswith(
+            "Wybór: Ktoś z mojej listy, ale nikogo z listy nie wybrano"))
+
+    def test_someone_who_gets_no_letters(self):
+        for number, name, added in ((2, "Ewa", LIST_NO_LETTERS), (1, "Ola", "")):
+            data = Path(tempfile.mkdtemp())
+            (data / "osoby.json").write_text(json.dumps({"uzytkownik": "Radek", "osoby": [
+                {"imie": "Ola", "email": "ola@example.com", "wiadomosci": True},
+                {"imie": "Ewa", "email": "ewa@example.com", "wiadomosci": False}]}), encoding="utf-8")
+            kompan, client = make(WHO, A2, data=data, send=Mailbox())
+            conversation = kompan.new()
+            conversation.answer(4)
+            self.assertEqual(texts(conversation.view()["opcje"]), ["Ola", "Ewa", NOT_LISTED])
+            conversation.answer(number)  # Ewa is on the list, but gets no letters
+            self.assertTrue(client.calls[1]["messages"][-1]["content"][0]["text"].endswith(
+                "Wybór: Ktoś z mojej listy: " + name + added))
+
+    def test_the_list_survives_a_restart(self):
+        kompan, _ = self.make(WHO)
+        old = kompan.new()
+        old.answer(4)
+        old.answer(3)  # the second page
+        again, _ = make(A2, data=kompan.data)
+        view = again.get(old.id).view()
+        self.assertEqual((view["tekst"], texts(view["opcje"])),
+                         (LIST_ASK, ["Celina", "Darek", MORE_PEOPLE, NOT_LISTED]))
+
+    def test_without_a_list_no_list_answer(self):
+        kompan, _ = make(WHO)
+        conversation = kompan.new()
+        self.assertEqual(texts(conversation.view()["opcje"]), WHO["opcje"])
+        self.assertFalse(conversation.steps[-1]["ai"]["o_osobe"])
+
+    def test_room_for_the_list_answer(self):
+        four = said("Kto?", "A", "B", "C", "D", person=True)
+        self.assertEqual(problems(four), [])  # no list - nothing added
+        self.assertTrue(any("o_osobe" in p for p in problems(four, listed=True)))
+        self.assertEqual(problems(WHO, listed=True), [])
+        searching = said("Kto?", "A", "B", "C", person=True, search=("Sprawdźmy", "rowery miejskie"))
+        self.assertTrue(any("o_osobe" in p for p in problems(searching, search=True, listed=True)))
+        self.assertTrue(any(FROM_LIST in p for p in problems(said("Kto?", "A", FROM_LIST))))
+
+
+class SummaryTest(unittest.TestCase):
+    """Before a letter: "Czyli list do X o Y, tak?" with Tak / Nie / Popraw."""
+
+    def test_tak_nie_popraw_without_fixed_buttons(self):
+        kompan, _ = make(SUMMED_UP)
+        conversation = kompan.new()
+        view = conversation.view()
+        self.assertEqual(view["tekst"], SUMMED_UP["wypowiedz"])
+        self.assertEqual(texts(view["opcje"]), ["Tak", "Nie", "Popraw"])  # the AI's options are ignored
+        self.assertEqual(view["stale"], [])
+
+    def test_nie_starts_over(self):
+        for number, told in ((1, "Wybór: Tak (podsumowanie się zgadza)"),
+                             (2, "Wybór: Nie (ta osoba nie chce tego listu w tej postaci: zacznij ustalać od nowa"),
+                             (3, "Wybór: Popraw (dopytaj, co zmienić w podsumowaniu")):
+            kompan, client = make(SUMMED_UP, A2)
+            conversation = kompan.new()
+            conversation.answer(number)
+            self.assertIn(told, client.calls[1]["messages"][-1]["content"][0]["text"])
+            self.assertEqual(conversation.view()["tekst"], A2["wypowiedz"])
+
+    def test_rules(self):
+        self.assertEqual(problems(said("Czyli list do Darka, tak?", summary=True)), [])
+        self.assertTrue(problems(said("Czyli list do Darka.", summary=True)))
+        letter = said("Czyli list do Darka, tak?", summary=True, message=("Wysłać?", "Mam nowy rower.", ["Darek"]))
+        self.assertTrue(any("podsumowanie" in p for p in problems(letter, people=["Darek"])))
 
 
 class SearchTest(unittest.TestCase):
