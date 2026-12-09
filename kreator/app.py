@@ -32,6 +32,7 @@ from .limity import blocked
 from .rozmowa import INTERFACE, ZATWIERDZONA, Conversation, ConversationError, audio_of, new_id
 from .rysowanie import Painter
 from .tworzenie import Workshop
+from tools import liczniki
 
 LIMIT = "limit"  # POST /rozmowy: no conversation, the text says when the next game can be made
 
@@ -72,6 +73,8 @@ async def lifespan(app: FastAPI):
     app.state.workshop.resume()
     if app.state.narrator is not None:
         threading.Thread(target=record_interface, args=(app.state.narrator,), daemon=True).start()
+    # Daily sums of tokens and USD (tools/liczniki.py, ablelab-plany #49)
+    threading.Thread(target=liczniki.forever, args=(DATA, "user.creator"), daemon=True).start()
     yield
 
 
