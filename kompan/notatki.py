@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from secrets import token_hex
 from typing import Callable
+from zoneinfo import ZoneInfo
 
 NOTE_CHARS = 80  # a review reads up to REVIEW_MAX entries on one screen
 MAX_NEW = 3  # entries in one AI answer
@@ -26,6 +27,17 @@ POSTPONE = timedelta(hours=2)  # "Nie teraz"
 REJECTED_KEEP = 20
 
 USER, GUESS = "uzytkownik", "przypuszczenie"
+
+ZONE = ZoneInfo("Europe/Warsaw")
+
+
+def day(iso: str) -> str:
+    """'2026-12-04T15:00:00+00:00' -> '4.12' (Polish time); '' - unknown."""
+    try:
+        local = datetime.fromisoformat(iso).astimezone(ZONE)
+    except (TypeError, ValueError):
+        return ""
+    return f"{local.day}.{local.month:02d}"
 
 
 def _now() -> datetime:
@@ -88,10 +100,17 @@ class Notes:
             return waiting >= REVIEW_AT and (after is None or self.now() >= datetime.fromisoformat(after))
 
     def for_ai(self) -> str:
+        """One line a note: the day it was saved (it may be old), the text and
+        the id (the AI gives it in "nieaktualne"). Older notes have no day."""
         with self._lock:
             data = self._load()
-        lines = [f"- {e['tekst']}" + (" (przypuszczenie)" if e["skad"] == GUESS and not e["potwierdzony"] else "")
-                 for e in data["wpisy"]]
+        lines = []
+        for e in data["wpisy"]:
+            saved = day(e.get("czas", ""))
+            lines.append(f"- {saved + ': ' if saved else ''}{e['tekst']}"
+                         + (" (przypuszczenie)" if e["skad"] == GUESS and not e["potwierdzony"] else "")
+                         + (" (zostaje - nie proponuj usunięcia)" if e.get("zostawiona") else "")
+                         + f" [id: {e['id']}]")
         text = "\n".join(lines) or "Jeszcze nic."
         if data["odrzucone"]:
             text += ("\n\nUżytkownik powiedział, że to nieprawda (nie zapisuj tego ponownie):\n"
@@ -127,17 +146,30 @@ class Notes:
                     entry["potwierdzony"] = True
             self._store(data)
 
-    def remove(self, nid: str) -> dict | None:
-        """The user says it is wrong: gone, and the AI is told not to save it again."""
+    def remove(self, nid: str, rejected: bool = True) -> dict | None:
+        """The user says it is wrong: gone, and the AI is told not to save it again.
+        rejected=False: it was true, but it is not any more (a closed matter) -
+        gone, and nothing goes to the list of what was wrong."""
         with self._lock:
             data = self._load()
             found = next((e for e in data["wpisy"] if e["id"] == nid), None)
             if found is None:
                 return None
             data["wpisy"].remove(found)
-            data["odrzucone"] = (data["odrzucone"] + [found["tekst"]])[-REJECTED_KEEP:]
+            if rejected:
+                data["odrzucone"] = (data["odrzucone"] + [found["tekst"]])[-REJECTED_KEEP:]
             self._store(data)
             return found
+
+    def keep(self, nid: str) -> None:
+        """The user chose Zostaw for a note proposed as closed: it is not
+        proposed again, in any later conversation."""
+        with self._lock:
+            data = self._load()
+            for entry in data["wpisy"]:
+                if entry["id"] == nid:
+                    entry["zostawiona"] = True
+            self._store(data)
 
     def postpone(self) -> None:
         with self._lock:

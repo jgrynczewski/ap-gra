@@ -21,7 +21,7 @@ os.environ["AP_KOMPAN_DATA"] = tempfile.mkdtemp()
 os.environ["AP_KOMPAN_POMOC"] = ""
 
 from kompan.koszty import Costs, cost  # noqa: E402
-from kompan.notatki import GUESS, POSTPONE, REVIEW_AT, USER  # noqa: E402
+from kompan.notatki import GUESS, POSTPONE, REVIEW_AT, USER, day  # noqa: E402
 from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX, FIXED, GOOD,  # noqa: E402
                             INNE_PROPOZYCJE, LIMIT, MORE_PEOPLE, MYSLI, NOBODY, NOT_NOW, POEM_LINES, PRZEGLAD,
                             PRZEKAZ, PYTANIE, REST_GOOD, SEND, SOMETHING_WRONG, THATS_ALL, WINDOW_KEEP,
@@ -43,15 +43,17 @@ except ImportError:
 
 
 def said(text, *options, title="Mecz", notes=(), review=False, message=None, mail=False, poem=False, save=None,
-         search=("", ""), person=False, summary=False):
+         search=("", ""), person=False, summary=False, closed=()):
     """message: (question, text, [names][, greeting[, subject]]) - a proposal to pass something on;
     poem - the proposal is a poem; save: (title, text) - a poem to save;
     search: (option, query) - a proposal to look something up;
-    person - the question is about a person; summary - a letter summed up."""
+    person - the question is about a person; summary - a letter summed up;
+    closed: [(note id, text instead)] - notes the state has closed."""
     ask, body, names, *rest = message or ("", "", [])
     greeting, subject = (list(rest) + ["", ""])[:2]
     return {"wypowiedz": text, "opcje": list(options), "tytul_rozmowy": title,
             "zapamietaj": [{"tekst": t, "skad": s} for t, s in notes], "pora_na_przeglad": review,
+            "nieaktualne": [{"id": i, "zamiast": z} for i, z in closed],
             "pora_na_wiadomosc": mail, "przekaz": {"pytanie": ask, "powitanie": greeting, "tresc": body,
                                                      "temat": subject, "dla": list(names), "wiersz": poem},
             "wiersz": dict(zip(("tytul", "tekst"), save or ("", ""))),
@@ -284,7 +286,7 @@ class WhatTheAIKnowsTest(unittest.TestCase):
         cached, notes = second["messages"][-1]["content"]
         self.assertIn("cache_control", cached)
         self.assertNotIn("cache_control", notes)
-        self.assertIn("- Kibicujesz Legii.", notes["text"])
+        self.assertIn(f"- {day(kompan.notes.entries()[0]['czas'])}: Kibicujesz Legii. [id: ", notes["text"])
         # The earlier messages carry no notes, so they match what was cached before
         self.assertEqual(second["messages"][0]["content"], first["messages"][0]["content"][0]["text"])
 
@@ -483,8 +485,9 @@ class MemoryTest(unittest.TestCase):
         self.assertIn("zapamietane", kinds(conversation))
         conversation.answer(1)
         known = client.calls[1]["messages"][-1]["content"][-1]["text"]
-        self.assertIn("- Kibicujesz Legii.\n", known)
-        self.assertIn("- Masz brata. (przypuszczenie)", known)
+        today = day(entries[0]["czas"])
+        self.assertIn(f"- {today}: Kibicujesz Legii. [id: {entries[0]['id']}]\n", known)
+        self.assertIn(f"- {today}: Masz brata. (przypuszczenie) [id: {entries[1]['id']}]", known)
 
     def test_repeats_are_not_saved_and_versions_are_kept(self):
         kompan, _ = make(said("A?", "B", "C", notes=[("Kibicujesz Legii.", USER)]),
@@ -621,6 +624,149 @@ def people(data, *names, user="Radek"):
     (data / "osoby.json").write_text(json.dumps({"uzytkownik": user, "osoby": [
         {"imie": n, "kto": "", "email": f"{n.lower()}@example.com", "wiadomosci": True} for n in names]}),
         encoding="utf-8")
+
+
+WAITS = "List do Oli wyślesz, gdy Ola będzie na liście."
+DEC_4 = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+
+
+class StateTest(unittest.TestCase):
+    """The state wins over old notes (kompan/stan.py, field nieaktualne)."""
+
+    def kompan(self, *answers):
+        kompan, client = make(*answers, send=Mailbox())
+        people(kompan.data, "Jurek")
+        return kompan, client
+
+    def waiting_note(self, kompan):
+        kompan.notes.now = lambda: DEC_4
+        note = kompan.notes.add([{"tekst": WAITS, "skad": USER}], "wczesniej")[0]
+        kompan.notes.now = lambda: datetime.now(timezone.utc)
+        return note
+
+    def test_first_run_tells_no_changes(self):
+        kompan, client = self.kompan(A1)
+        kompan.new()
+        self.assertNotIn("Od ostatniej rozmowy", client.calls[0]["messages"][0]["content"][0]["text"])
+        saved = json.loads((kompan.data / "stan_migawka.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["kontakty"], {"jurek@example.com": "Jurek"})
+
+    def test_a_new_person_is_told_once_with_the_rule_and_dated_notes(self):
+        kompan, client = self.kompan(A1, A2, SUMMARY, A3, A1)
+        note = self.waiting_note(kompan)
+        kompan.new().answer(1)
+        people(kompan.data, "Jurek", "Ola")
+        kompan.new()
+        opening = client.calls[-1]["messages"][0]["content"][0]["text"]
+        self.assertIn("(Od ostatniej rozmowy zmieniło się, to pewne:\n"
+                      "- Nowa osoba na liście „Komu możesz coś przekazać”: Ola.)", opening)
+        system = client.calls[-1]["system"][1]["text"]
+        self.assertTrue(system.startswith("## Stan (pewne)"))
+        self.assertIn("prawdziwy jest stan", system)
+        self.assertIn("- Ola", system)
+        self.assertLess(system.index("## Stan"), system.index("## Pamięć"))
+        notes = client.calls[-1]["messages"][-1]["content"][-1]["text"]
+        self.assertIn(f"- 4.12: {WAITS} [id: {note['id']}]", notes)
+        kompan.new()  # told once: the next conversation starts from the new snapshot
+        self.assertNotIn("Od ostatniej rozmowy", client.calls[-1]["messages"][0]["content"][0]["text"])
+
+    def test_a_sent_message_is_a_change_and_in_the_state(self):
+        kompan, client = self.kompan(A1, A2)
+        kompan.new()
+        kompan.outbox.add("Ala", [{"imie": "Jurek", "email": "jurek@example.com"}], "Cześć.", "r1", "Mecz")
+        kompan.new()
+        self.assertIn("- Wysłana wiadomość do: Jurek, temat „Mecz”",
+                      client.calls[-1]["messages"][0]["content"][0]["text"])
+        self.assertIn("### Ostatnio wysłane wiadomości\n\n- do: Jurek, temat „Mecz”",
+                      client.calls[-1]["system"][1]["text"])
+
+    def test_a_closed_note_goes_after_the_user_confirms(self):
+        kompan, client = self.kompan(A1)
+        note = self.waiting_note(kompan)
+        client.answers.append(said("Ola jest już na liście. Wysyłamy list?", "Tak", "Później",
+                                   closed=[(note["id"], "")]))
+        client.answers.append(A3)
+        conversation = kompan.new()
+        conversation.answer(1)
+        view = conversation.view()
+        self.assertEqual(view["status"], PRZEGLAD)
+        self.assertEqual(view["tekst"], f"Ta notatka jest już nieaktualna:\n{WAITS}\n\nUsunąć ją?")
+        self.assertEqual(texts(view["opcje"]), ["Tak", "Zostaw"])
+        self.assertEqual(len(kompan.notes.entries()), 1)  # nothing without the user
+        conversation.answer(1)
+        self.assertEqual(conversation.view()["tekst"], "Ola jest już na liście. Wysyłamy list?")
+        self.assertEqual(kompan.notes.entries(), [])
+        self.assertNotIn("nieprawda", kompan.notes.for_ai())  # not a mistake: nothing in odrzucone
+        self.assertIn("notatka_zamknieta", kinds(conversation))
+        conversation.answer(1)
+        self.assertIn(f"(Notatka „{WAITS}” usunięta: sprawa się zamknęła.)",
+                      client.calls[-1]["messages"][-1]["content"][0]["text"])
+
+    def test_a_closed_note_with_a_new_text(self):
+        kompan, client = self.kompan(A1)
+        note = self.waiting_note(kompan)
+        client.answers.append(said("Ola jest na liście.", "Super", "Dobrze",
+                                   closed=[(note["id"], "Ola jest na liście.")]))
+        conversation = kompan.new()
+        conversation.answer(1)
+        self.assertIn("Zamiast niej:\nOla jest na liście.\n\nZamienić?", conversation.view()["tekst"])
+        conversation.answer(1)
+        entries = kompan.notes.entries()
+        self.assertEqual([(e["tekst"], e["potwierdzony"]) for e in entries], [("Ola jest na liście.", True)])
+
+    def test_kept_note_is_not_proposed_again(self):
+        kompan, client = self.kompan(A1)
+        note = self.waiting_note(kompan)
+        closing = said("Ola jest już na liście.", "Tak", "Nie", closed=[(note["id"], "")])
+        client.answers += [closing, closing, SUMMARY, closing]
+        conversation = kompan.new()
+        conversation.answer(1)
+        conversation.answer(2)  # Zostaw
+        self.assertEqual(conversation.status, PYTANIE)
+        self.assertEqual(len(kompan.notes.entries()), 1)
+        conversation.answer(1)
+        self.assertIn("zostaje", client.calls[-1]["messages"][-1]["content"][0]["text"])
+        self.assertEqual(conversation.status, PYTANIE)  # the same proposal is not shown again
+        # Kept for good: a new conversation does not ask again, and the AI sees it at the note
+        self.assertEqual(kompan.new().status, PYTANIE)
+        self.assertIn(f"{WAITS} (zostaje - nie proponuj usunięcia)", kompan.notes.for_ai())
+
+    def test_a_message_sent_in_the_conversation_is_not_a_change(self):
+        kompan, client = self.kompan(said("Przekazać Jurkowi?", "Tak", "Nie",
+                                          message=("Przekazać?", "Wygrali.", ["Jurek"], "", "Mecz")), A2, A1)
+        conversation = kompan.new()
+        view = conversation.view()
+        self.assertEqual(view["status"], PRZEKAZ)
+        while SEND not in texts(conversation.view()["opcje"]):
+            conversation.answer(1)
+        conversation.answer(texts(conversation.view()["opcje"]).index(SEND) + 1)
+        self.assertEqual(len(kompan.outbox.sent()), 1)
+        kompan.new()
+        self.assertNotIn("Od ostatniej rozmowy", client.calls[-1]["messages"][0]["content"][0]["text"])
+
+    def test_a_closing_not_shown_is_told_to_the_ai(self):
+        kompan, client = self.kompan(A1)
+        note = self.waiting_note(kompan)
+        client.answers.append(said("Przekazać?", "Tak", "Nie", message=("Przekazać?", "Wygrali.", ["Jurek"]),
+                                   closed=[(note["id"], "")]))
+        conversation = kompan.new()
+        conversation.answer(1)
+        self.assertEqual(conversation.status, PRZEKAZ)
+        self.assertIn("nie została pokazana", conversation.info)
+        self.assertEqual(len(kompan.notes.entries()), 1)
+
+    def test_closing_a_note_that_is_not_there_is_corrected(self):
+        self.assertEqual(problems(said("A?", "B", "C", closed=[("abcd1234", "")]), note_ids=["11111111"]),
+                         ["pole nieaktualne: nie ma notatki o id 'abcd1234'"])
+        self.assertEqual(problems(said("A?", "B", "C", closed=[("abcd1234", "")]), note_ids=["abcd1234"]), [])
+
+    def test_the_summary_gets_the_state(self):
+        kompan, client = self.kompan(A1, A2, SUMMARY, A3)
+        kompan.new().answer(1)
+        kompan.new()
+        summary = next(c for c in client.calls if "Dotychczasowe streszczenie" in json.dumps(c["messages"],
+                                                                                            ensure_ascii=False))
+        self.assertTrue(summary["messages"][0]["content"].startswith("## Stan (pewne)"))
 
 
 class PeopleTest(unittest.TestCase):
