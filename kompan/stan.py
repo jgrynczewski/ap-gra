@@ -70,6 +70,16 @@ class State:
     def save(self, snapshot: dict) -> None:
         _write_json(self.path, snapshot)
 
+    def known(self, key: str, items: dict[str, str]) -> None:
+        """Items the AI took part in (e.g. a message sent from a conversation):
+        into the snapshot, so the next conversation does not tell them as a
+        change. Without a snapshot of that source nothing to do (it starts
+        from what is there then)."""
+        saved = self._saved()
+        if isinstance(saved.get(key), dict):
+            saved[key].update(items)
+            self.save(saved)
+
 
 def changes_text(changes: list[str]) -> str:
     """For the opening of a conversation; "" - nothing changed."""

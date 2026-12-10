@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from kreator.ai import AI, configured
 from kreator.rozmowa import audio_of
+from tools import liczniki
 
 from .notatki import GUESS
 from .rozmowa import INTERFACE, RETURN_LABEL, ConversationError, Conversation, Kompan
@@ -82,6 +83,8 @@ async def lifespan(app: FastAPI):
     # New mails: the mailbox every minute
     if app.state.kompan.checker:
         threading.Thread(target=app.state.kompan.checker.forever, daemon=True).start()
+    # Daily sums of tokens and USD (tools/liczniki.py, ablelab-plany #49)
+    threading.Thread(target=liczniki.forever, args=(DATA, "user.kompan"), daemon=True).start()
     yield
 
 

@@ -109,6 +109,7 @@ class Notes:
             saved = day(e.get("czas", ""))
             lines.append(f"- {saved + ': ' if saved else ''}{e['tekst']}"
                          + (" (przypuszczenie)" if e["skad"] == GUESS and not e["potwierdzony"] else "")
+                         + (" (zostaje - nie proponuj usunięcia)" if e.get("zostawiona") else "")
                          + f" [id: {e['id']}]")
         text = "\n".join(lines) or "Jeszcze nic."
         if data["odrzucone"]:
@@ -159,6 +160,16 @@ class Notes:
                 data["odrzucone"] = (data["odrzucone"] + [found["tekst"]])[-REJECTED_KEEP:]
             self._store(data)
             return found
+
+    def keep(self, nid: str) -> None:
+        """The user chose Zostaw for a note proposed as closed: it is not
+        proposed again, in any later conversation."""
+        with self._lock:
+            data = self._load()
+            for entry in data["wpisy"]:
+                if entry["id"] == nid:
+                    entry["zostawiona"] = True
+            self._store(data)
 
     def postpone(self) -> None:
         with self._lock:

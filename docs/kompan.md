@@ -45,7 +45,7 @@ Szczegóły przyjęte przy kodzie (2026-11-09, do zmiany po testach):
 - Usunięty wpis trafia na listę „to nieprawda” (ostatnie 20), którą AI dostaje razem z notatkami, żeby nie zapisało go ponownie
 - **Stan ważniejszy od pamięci** (2026-12-09, ablelab-plany#56): notatki i streszczenie się starzeją, więc w poleceniu dla AI osobno idzie sekcja „Stan (pewne)” (lista osób, ostatnio wysłane wiadomości) i reguła: gdy pamięć przeczy stanowi, prawdziwy jest stan. Ta sama reguła i ten sam stan trafiają do streszczania. Notatki mają dzień zapisu („4.12: …”) i id
 - Na starcie rozmowy AI słyszy raz, co się zmieniło od poprzedniej (`kompan/stan.py`: migawka w `dane-kompan/stan_migawka.json`, zapisywana po pierwszej odpowiedzi rozmowy; brak migawki = bez zmian). Każde źródło stanu to jeden wpis `Source` w `Kompan.state_sources()`: dziś nowe/usunięte osoby z listy i wysłane wiadomości. „Co nowego” z AP - drugi krok: kontener Kompana nie widzi dziś `co_nowego.json`
-- AI może zgłosić nieaktualną notatkę (pole `nieaktualne`: id i ewentualnie tekst zamiast). Kod pokazuje ją przed wypowiedzią AI, po jednej: „Ta notatka jest już nieaktualna: … Usunąć ją?” - **Tak** / **Zostaw**. Tak usuwa ją bez dopisywania do „to nieprawda” (sprawa się zamknęła, to nie był błąd); tekst zamiast zapisuje się jako potwierdzony. Zostaw - AI nie proponuje jej ponownie w tej rozmowie
+- AI może zgłosić nieaktualną notatkę (pole `nieaktualne`: id i ewentualnie tekst zamiast). Kod pokazuje ją przed wypowiedzią AI, po jednej: „Ta notatka jest już nieaktualna: … Usunąć ją?” - **Tak** / **Zostaw**. Tak usuwa ją bez dopisywania do „to nieprawda” (sprawa się zamknęła, to nie był błąd); tekst zamiast zapisuje się jako potwierdzony. Zostaw - zapisane przy notatce (`zostawiona`), AI nie proponuje jej ponownie także w kolejnych rozmowach
 - CO O MNIE WIESZ czyta wpisy po jednym: **Dalej**, **To nieprawda, usuń**, **Wystarczy**. Przy niepotwierdzonym przypuszczeniu dodaje „To moje przypuszczenie.”. Notatek startowych tu nie ma, bo zmienia je tylko osoba techniczna
 
 ### Poczta przychodząca (nowy etap 5, decyzja 2026-11-14)
@@ -134,6 +134,8 @@ Szczegóły przyjęte przy kodzie (2026-11-14, do zmiany po testach K7-K8):
 - Jedna wiadomość na odbiorcę, wysyłana osobno (odbiorcy nie widzą swoich adresów). Temat: tytuł rozmowy (bez tytułu: „Wiadomość od: Radek”). Treść: powitanie, wiadomość w pierwszej osobie, imię, stopka o AI (wyżej)
 - O wyniku (wysłana do kolejki / nic nie wysłano / nieudana wysyłka / w końcu wysłana) AI dowiaduje się raz, dopisane do następnego wyboru użytkownika; o wiadomościach, które wciąż czekają, także na początku nowej rozmowy
 - AI nie zna adresów, tylko imiona, to, kim są, i opisy
+- **Ktoś z mojej listy** (2026-12-08, zgłoszenie ablelab-plany#52, część A): przy pytaniu o osobę (do kogo pisać, o kim mowa) AI ustawia pole `o_osobe`, a kod dokłada ostatnią odpowiedź „Ktoś z mojej listy”. Po niej ekran bez AI „Kto z listy?” z całą listą z `osoby.json` (także osoby bez `wiadomosci`), stronami jak przy wysyłce, i **Nikt z listy**. Wybrane imię idzie do AI jako „Wybór: Ktoś z mojej listy: X”; gdy X nie dostaje wiadomości, kod dopisuje, że do tej osoby nie można wysłać listu. Przy `o_osobe` AI daje najwyżej 3 własne odpowiedzi. Powód: zgadywanie adresata po 4 opcje trwało czasem godzinę
+- **Podsumowanie przed listem** (2026-12-08, #52 część A): zanim AI zaproponuje list, pyta „Czyli list do X o Y, tak?” z polem `podsumowanie`; kod pokazuje wtedy **Tak** / **Nie** / **Popraw** (bez Blisko, Inne propozycje, Zmień temat). Po „Nie” AI dostaje polecenie, żeby ustalać od nowa, bez wcześniejszych założeń - to wyłapuje też przypadkowe wybory. Reguła jest w prompcie, kod nie wymusza podsumowania przed polem `przekaz`
 
 `dane-kompan/osoby.json` (wpisuje osoba techniczna; zmiana działa bez restartu):
 ```
@@ -214,6 +216,7 @@ dane-kompan/
   rozmowy/<id>/         log.jsonl (pełna historia), stan.json
   streszczenie.json     skrót wcześniejszych rozmów
   koszty.jsonl          koszt każdej odpowiedzi AI, liczony z tokenów
+  liczniki.jsonl        dzienne sumy tokenów i $ (tools/liczniki.py, format liczników pętli; kreator: dane/liczniki.jsonl)
   nagrania/             nagrania narratora
   notatki.json          wpisy: tekst, skąd wiadomo, data, czy potwierdzony; lista „to nieprawda”
   notatki-wersje/       poprzednie wersje notatek

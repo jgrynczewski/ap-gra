@@ -88,9 +88,14 @@ SCHEMA = {
             "zapytanie": {"type": "string"}},
             "required": ["opcja", "zapytanie"],
             "additionalProperties": False},
+        # The question is about a person (who is meant, who to write to): the
+        # code adds "Ktoś z mojej listy" - the whole list of people, page by page
+        "o_osobe": {"type": "boolean"},
+        # The question sums up a letter before it is written: the code gives Tak / Nie / Popraw
+        "podsumowanie": {"type": "boolean"},
     },
     "required": ["wypowiedz", "opcje", "tytul_rozmowy", "zapamietaj", "pora_na_przeglad", "nieaktualne",
-                 "pora_na_wiadomosc", "przekaz", "wiersz", "szukaj"],
+                 "pora_na_wiadomosc", "przekaz", "wiersz", "szukaj", "o_osobe", "podsumowanie"],
     "additionalProperties": False,
 }
 SUMMARY_SCHEMA = {
@@ -148,6 +153,7 @@ REPLACE_NOTE = "Ta notatka jest już nieaktualna:\n{}\n\nZamiast niej:\n{}\n\nZa
 CLOSE_YES, CLOSE_KEEP = "Tak", "Zostaw"
 NOTE_CLOSED = " (Notatka „{}” usunięta: sprawa się zamknęła.)"
 NOTE_KEPT = " (Notatka „{}” zostaje, ta osoba tak wybrała: nie proponuj jej usunięcia.)"
+CLOSE_NOT_SHOWN = " (Propozycja z pola nieaktualne nie została pokazana: najpierw było co innego.)"
 # The state for the AI: the latest messages sent
 RECENT_SENT = 5
 
@@ -236,6 +242,24 @@ POEM_SAVED_INFO = " (Wiersz „{}” zapisany.)"
 POEM_NOT_SAVED = " (Wiersz nie został zapisany.)"
 FIX_POEM = ("Popraw wiersz. Dopytaj, co w nim zmienić, a potem zaproponuj go jeszcze raz "
             "w polu wiersz, z tym samym tytułem.")
+
+# Who the user means: one more answer after the AI's ones leads to the whole
+# list of people (osoby.json), page by page; the name chosen goes to the AI
+FROM_LIST = "Ktoś z mojej listy"
+LIST_ASK = "Kto z listy?"
+NOT_LISTED = "Nikt z listy"
+LIST_CHOSEN = FROM_LIST + ": {}"
+LIST_NONE = FROM_LIST + ", ale nikogo z listy nie wybrano"
+# Someone on the list without "wiadomosci": the AI must not propose a letter to them
+LIST_NO_LETTERS = " (Do tej osoby nie można wysłać listu: nie ma jej wśród odbiorców wiadomości.)"
+# Summing up a letter before it is written; after "Nie" the AI starts over
+NO = "Nie"
+SUMMARY_ANSWERS = {
+    YES: "Tak (podsumowanie się zgadza)",
+    NO: "Nie (ta osoba nie chce tego listu w tej postaci: zacznij ustalać od nowa, bez wcześniejszych założeń)",
+    FIX: "Popraw (dopytaj, co zmienić w podsumowaniu, i podsumuj jeszcze raz)",
+}
+
 # Fixed texts of the boards in AP, read in the narrator's voice
 INTERFACE = {
     "co_o_mnie_wiesz": "Co o mnie wiesz",
@@ -291,6 +315,8 @@ CZYTANIE = "czytanie"  # a message from someone, read during the conversation
 # (the same kind of screen: no fixed buttons, no WRÓĆ) - AP without this
 # status would show an error
 ZAPIS = "zapis"
+# Choosing someone from the list of people; AP gets "przekaz" too
+LISTA = "lista"
 
 ZONE = ZoneInfo("Europe/Warsaw")
 DAYS = ("poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela")
@@ -346,38 +372,62 @@ def private_word(query: str, names: list[str]) -> str:
 
 
 def shown_options(answer: dict) -> list[str]:
-    """The AI's answers to choose and, last, the proposal to look something up."""
+    """The AI's answers to choose, the proposal to look something up and, last,
+    the whole list of people; when a letter is summed up - Tak / Nie / Popraw."""
+    if answer.get("podsumowanie"):
+        return list(SUMMARY_ANSWERS)
     found = answer.get("szukaj") or NO_SEARCH
-    return answer["opcje"] + ([found["opcja"]] if found["zapytanie"] else [])
+    return (answer["opcje"] + ([found["opcja"]] if found["zapytanie"] else [])
+            + ([FROM_LIST] if answer.get("o_osobe") else []))
+
+
+def paged(names: list[str], page: int, last: str) -> list[str]:
+    """People to choose, a page of them with "Inne osoby" when they do not fit."""
+    if len(names) <= MAX_OPTIONS - 1:
+        return names + [last]
+    per = MAX_OPTIONS - 2  # room for "Inne osoby" and the last button
+    pages = -(-len(names) // per)
+    start = page % pages * per
+    return names[start:start + per] + [MORE_PEOPLE, last]
 
 
 def problems(answer: dict, people: list[str] = (), sent: list[str] = (),
-             search: bool = False, note_ids: list[str] = ()) -> list[str]:
+             search: bool = False, listed: bool = False, note_ids: list[str] = ()) -> list[str]:
     """What breaks the rules in a (schema-valid) AI answer; [] = fine.
     people - who messages can go to (with nobody, a proposal is ignored);
     sent - the texts already sent from this conversation (not again);
     search - looking something up is possible now (otherwise a proposal is
-    ignored). A name in the search query is not a problem here: the proposal
-    is dropped (Conversation._valid_answer), the conversation goes on.
+    ignored); listed - there is a list of people to choose from (otherwise
+    "o_osobe" is ignored). A name in the search query is not a problem here:
+    the proposal is dropped (Conversation._valid_answer), the conversation goes on.
     note_ids - the ids of the notes now (field nieaktualne)."""
     found = []
     text = answer["wypowiedz"].strip()
+    summing_up = bool(answer.get("podsumowanie"))
     if not text:
         found.append("brak wypowiedzi")
     elif text_lines(text) > TEXT_LINES:
         found.append("wypowiedź za długa - najwyżej trzy krótkie zdania")
     if text.count("?") > 1:
         found.append("najwyżej jedno pytanie w wypowiedzi")
-    options = [o.strip() for o in answer["opcje"]]
-    if not MIN_OPTIONS <= len(options) <= MAX_OPTIONS:
+    if summing_up and text.count("?") != 1:
+        found.append("przy podsumowaniu wypowiedź to jedno pytanie, na przykład „Czyli list do … o …, tak?”")
+    # When a letter is summed up the code gives the answers, the AI's ones are ignored
+    options = [] if summing_up else [o.strip() for o in answer["opcje"]]
+    if not summing_up and not MIN_OPTIONS <= len(options) <= MAX_OPTIONS:
         found.append(f"podaj od {MIN_OPTIONS} do {MAX_OPTIONS} odpowiedzi do wyboru")
     for option in options:
         if not 1 <= len(option) <= OPTION_CHARS:
             found.append(f"odpowiedź {option!r} musi mieć od 1 do {OPTION_CHARS} znaków")
-        if option.lower() in {f.lower() for f in FIXED}:
+        if option.lower() in {f.lower() for f in FIXED + [FROM_LIST]}:
             found.append(f"nie dodawaj odpowiedzi {option!r} - system dodaje ją sam")
     if len({o.lower() for o in options}) != len(options):
         found.append("odpowiedzi się powtarzają")
+    lookup = answer.get("szukaj") or NO_SEARCH
+    searching = search and not summing_up and bool(lookup["zapytanie"].strip())
+    if listed and answer.get("o_osobe") and not summing_up and len(options) + searching + 1 > MAX_OPTIONS:
+        found.append(f"z pytaniem o osobę (pole o_osobe) najwyżej {MAX_OPTIONS - 1 - searching} "
+                     "odpowiedzi do wyboru - system dodaje „Ktoś z mojej listy”")
     if not 1 <= len(answer["tytul_rozmowy"].strip()) <= TITLE_CHARS:
         found.append(f"tytuł rozmowy musi mieć od 1 do {TITLE_CHARS} znaków")
     notes = answer.get("zapamietaj", [])
@@ -395,6 +445,8 @@ def problems(answer: dict, people: list[str] = (), sent: list[str] = (),
         if len(item.get("zamiast", "").strip()) > NOTE_CHARS:
             found.append(f"pole nieaktualne.zamiast: najwyżej {NOTE_CHARS} znaków")
     proposal = answer.get("przekaz") or {}
+    if summing_up and proposal.get("tresc", "").strip():
+        found.append("najpierw podsumowanie, list w następnej odpowiedzi: przy podsumowaniu pole przekaz puste")
     if people and proposal.get("tresc", "").strip():
         ask = proposal["pytanie"].strip()
         if not ask or text_lines(ask) > ASK_LINES or ask.count("?") != 1:
@@ -423,13 +475,12 @@ def problems(answer: dict, people: list[str] = (), sent: list[str] = (),
             found.append(f"pole wiersz.tekst: najwyżej {POEM_CHARS} znaków")
         if "\n" not in poem["tekst"].strip():
             found.append("pole wiersz.tekst: każdy wers w osobnej linii, zwrotki oddzielone pustą linią")
-    lookup = answer.get("szukaj") or NO_SEARCH
-    if search and lookup["zapytanie"].strip():
+    if searching:
         option = lookup["opcja"].strip()
         query = lookup["zapytanie"].strip()
         if not 1 <= len(option) <= OPTION_CHARS:
             found.append(f"pole szukaj.opcja musi mieć od 1 do {OPTION_CHARS} znaków")
-        if option.lower() in {o.lower() for o in options} | {f.lower() for f in FIXED}:
+        if option.lower() in {o.lower() for o in options + FIXED + [FROM_LIST]}:
             found.append("pole szukaj.opcja: inna niż odpowiedzi do wyboru")
         if len(options) + 1 > MAX_OPTIONS:
             found.append(f"z propozycją sprawdzenia (pole szukaj) najwyżej {MAX_OPTIONS - 1} odpowiedzi do wyboru")
@@ -582,6 +633,10 @@ class Kompan:
     def message_people(self) -> list[str]:
         """Who the AI may propose; nobody without the mail account."""
         return self.people.names() if self.messages_on else []
+
+    def list_people(self) -> list[str]:
+        """Everybody on the list (osoby.json) - who the user may mean."""
+        return self.people.all_names()
 
     def people_for_ai(self) -> str:
         if not self.message_people():
@@ -780,12 +835,13 @@ class Conversation:
         self.info = ""  # for the AI with the next choice: what happened to a message
         self.reply_to: dict | None = None  # the topic a proposal answers (Kompan.reply_context)
         self.snapshot: dict | None = None  # the state told at the start - saved after the first answer
-        self.kept: list[str] = []  # notes the user chose to keep (Zostaw): not proposed again
         # A message from someone read during the conversation: {"etap": "pytanie" | "czytaj" |
         # "info", "wiadomosc": id, "czesc": part}
         self.reading: dict | None = None
         # Saving a poem in progress: {"etap": "pokaz" | "zapisany", "tytul", "tekst", "czesc", "wynik"}
         self.poem: dict | None = None
+        # Choosing someone from the list of people: {"strona": page}
+        self.choosing: dict | None = None
         self._generation = 0  # bumped by WRÓĆ - older AI answers are dropped
         self._working: int | None = None  # the generation an AI work runs for
         self.offline = False  # the last failure (BLAD) was no internet - AP says so
@@ -799,7 +855,8 @@ class Conversation:
             self.info = saved.get("informacja", "")
             self.reply_to, self.reading = saved.get("odpowiedz_na"), saved.get("czytanie")
             self.poem = saved.get("wiersz")
-            self.kept = saved.get("zostawione", [])
+            self.snapshot = saved.get("migawka")
+            self.choosing = saved.get("lista")
             self.offline = saved.get("bez_internetu", False)
 
     # --- the AI in the background ---------------------------------------
@@ -911,6 +968,10 @@ class Conversation:
                 self.review = {"etap": "zamknij", "zamknij": closing, "i": 0}
                 self.status = PRZEGLAD
                 self.log.write("zamkniecie_start", notatki=closing)
+            if closing and self.status != PRZEGLAD:
+                # Another screen went first: the AI may propose it again later
+                self.info += CLOSE_NOT_SHOWN
+                self.log.write("zamkniecie_pominiete", notatki=closing)
             elif answer["pora_na_przeglad"] and notes.review_due():
                 entries = notes.pending()[:REVIEW_MAX]
                 self.review = {"wpisy": [e["id"] for e in entries], "etap": "lista", "i": 0}
@@ -926,14 +987,16 @@ class Conversation:
             answer = self.kompan.ai.ask(self.log, "rozmowa", self.kompan.system(),
                                         self.kompan.with_notes(messages), SCHEMA, cancelled=cancelled)
             search = self.kompan.search_on()
+            listed = bool(self.kompan.list_people())
             found = problems(answer, self.kompan.message_people() + self._reply_people(),
-                             self.kompan.outbox.sent_proposals(self.id), search,
+                             self.kompan.outbox.sent_proposals(self.id), search, listed,
                              [e["id"] for e in self.kompan.notes.entries()])
             if not found:
                 proposal = answer["przekaz"]
+                summing_up = bool(answer.get("podsumowanie"))
                 lookup = answer.get("szukaj") or NO_SEARCH
                 lookup = ({"opcja": lookup["opcja"].strip(), "zapytanie": lookup["zapytanie"].strip()}
-                          if search and lookup["zapytanie"].strip() else dict(NO_SEARCH))
+                          if search and not summing_up and lookup["zapytanie"].strip() else dict(NO_SEARCH))
                 word = private_word(lookup["zapytanie"], self.kompan.private_names())
                 if word:
                     # Privacy: no search with a name or an address - only the
@@ -941,7 +1004,7 @@ class Conversation:
                     self.log.write("szukanie_pominiete", zapytanie=lookup["zapytanie"], powod=word)
                     lookup = dict(NO_SEARCH)
                 return {"wypowiedz": answer["wypowiedz"].strip(),
-                        "opcje": [o.strip() for o in answer["opcje"]],
+                        "opcje": [] if summing_up else [o.strip() for o in answer["opcje"]],
                         "tytul_rozmowy": answer["tytul_rozmowy"].strip(),
                         "zapamietaj": [{"tekst": n["tekst"].strip(), "skad": n["skad"]}
                                        for n in answer.get("zapamietaj", [])],
@@ -957,7 +1020,9 @@ class Conversation:
                                     "wiersz": bool(proposal.get("wiersz"))},
                         "wiersz": {"tytul": (answer.get("wiersz") or {}).get("tytul", "").strip(),
                                    "tekst": (answer.get("wiersz") or {}).get("tekst", "").strip()},
-                        "szukaj": lookup}
+                        "szukaj": lookup,
+                        "o_osobe": listed and not summing_up and bool(answer.get("o_osobe")),
+                        "podsumowanie": summing_up}
             self.log.write("odpowiedz_ai_odrzucona", proba=attempt, problemy=found)
             messages = messages + [
                 {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
@@ -1016,7 +1081,7 @@ class Conversation:
     def answer(self, number: int) -> None:
         with self._lock:
             options = self._options()
-            if self.status not in (PYTANIE, PRZEGLAD, PRZEKAZ, CZYTANIE, ZAPIS):
+            if self.status not in (PYTANIE, PRZEGLAD, PRZEKAZ, CZYTANIE, ZAPIS, LISTA):
                 raise ConversationError(f"Teraz nie można odpowiadać (stan: {self.status}).")
             if not 1 <= number <= len(options):
                 raise ConversationError(f"Nie ma opcji {number}.")
@@ -1030,16 +1095,23 @@ class Conversation:
                 return
             if self.status == ZAPIS:
                 record, sending = self._poem_answer(chosen), []
+            elif self.status == LISTA:
+                record, sending = self._list_answer(chosen), []
             elif self.status != PRZEKAZ:
-                message = chosen if chosen in FIXED else CHOICE + chosen
-                if self.kompan.notes.review_due():
-                    message += WAITING.format(len(self.kompan.notes.pending()))
-                lookup = self.steps[-1]["ai"].get("szukaj") or NO_SEARCH
-                if lookup["zapytanie"] and number == len(self.steps[-1]["ai"]["opcje"]) + 1:
-                    # The search runs with the AI work, its result goes with this choice
-                    self.steps[-1]["szukanie"] = {"zapytanie": lookup["zapytanie"], "wynik": None}
-                self._tell(message)
-                return
+                last = self.steps[-1]["ai"]
+                if last.get("o_osobe") and number == len(shown_options(last)):
+                    record, sending = self._list_start(), []
+                else:
+                    if last.get("podsumowanie"):
+                        message = CHOICE + SUMMARY_ANSWERS[chosen]
+                    else:
+                        message = chosen if chosen in FIXED else CHOICE + chosen
+                    lookup = last.get("szukaj") or NO_SEARCH
+                    if lookup["zapytanie"] and number == len(last["opcje"]) + 1:
+                        # The search runs with the AI work, its result goes with this choice
+                        self.steps[-1]["szukanie"] = {"zapytanie": lookup["zapytanie"], "wynik": None}
+                    self._choose(message)
+                    return
             else:
                 record = self._message_answer(chosen)
                 sending = self.message["wiadomosci"] if self.message and self.message["etap"] == "wynik" else []
@@ -1054,7 +1126,13 @@ class Conversation:
         # The confirmation names the chosen people - recorded now, outside the lock
         # (AP waits for this answer a moment; a few seconds at most)
         if record:
-            self._record([record])
+            self._record(record if isinstance(record, list) else [record])
+
+    def _choose(self, message: str) -> None:
+        """The user's answer to the AI's question goes to the AI."""
+        if self.kompan.notes.review_due():
+            message += WAITING.format(len(self.kompan.notes.pending()))
+        self._tell(message)
 
     def _tell(self, message: str) -> None:
         """The user's choice (with what the AI should know) goes to the AI."""
@@ -1179,15 +1257,10 @@ class Conversation:
             return flow.get("tekst") or self._send_result(flow), [NEXT]
         if flow["etap"] == "komu":
             return WHO_REPLY, flow["kandydaci"] + [NOBODY]
-        rest =[name for name in flow["kandydaci"] if name not in flow["odbiorcy"]]
+        rest = [name for name in flow["kandydaci"] if name not in flow["odbiorcy"]]
         first = flow["etap"] == "kto"
         text, last = (flow["pytanie"], NOBODY) if first else (ANYONE_ELSE, THATS_ALL)
-        if len(rest) <= MAX_OPTIONS - 1:
-            return text, rest + [last]
-        per = MAX_OPTIONS - 2  # room for "Inne osoby" and the last button
-        pages = -(-len(rest) // per)
-        start = flow["strona"] % pages * per
-        return text, rest[start:start + per] + [MORE_PEOPLE, last]
+        return text, paged(rest, flow["strona"], last)
 
     def _message_answer(self, chosen: str) -> str:
         """Returns a text to record before it is shown ("" - none)."""
@@ -1206,6 +1279,8 @@ class Conversation:
         if chosen == SEND:
             letter = self._letter(flow)
             queued = self._send(flow)
+            # The AI knows about it: the next conversation does not tell it as a change
+            self.kompan.state.known("wyslane", {m["id"]: self.kompan.sent_text(m) for m in queued})
             self.log.write("wiadomosc_do_wysylki", do=[m["do"] for m in queued], tresc=letter,
                            odpowiedz=bool(flow.get("odpowiedz")), dla_modelu=flow.get("dla_modelu", []))
             # answer() waits a moment for the sending, then the result is shown
@@ -1446,16 +1521,49 @@ class Conversation:
 
     # --- the review of new entries (no AI) --------------------------------
 
+    # --- choosing someone from the list of people (no AI) -----------------
+
+    def _list_screen(self) -> tuple[str, list[str]]:
+        return LIST_ASK, paged(self.kompan.list_people(), self.choosing["strona"], NOT_LISTED)
+
+    def _list_start(self) -> list[str]:
+        """"Ktoś z mojej listy": the first page; the texts to record."""
+        self.choosing = {"strona": 0}
+        self.status = LISTA
+        self.log.write("lista_osob_start")
+        self._shown()
+        self._save()
+        return [LIST_ASK, *self._list_screen()[1]]
+
+    def _list_answer(self, chosen: str) -> list[str]:
+        if chosen == MORE_PEOPLE:
+            self.choosing["strona"] += 1
+            self._shown()
+            self._save()
+            return self._list_screen()[1]
+        self.choosing = None
+        self.status = PYTANIE
+        self.log.write("lista_osob_wybor", osoba="" if chosen == NOT_LISTED else chosen)
+        if chosen == NOT_LISTED:
+            message = LIST_NONE
+        else:
+            message = LIST_CHOSEN.format(chosen)
+            reachable = self.kompan.message_people() + self._reply_people()
+            if self.kompan.message_people() and chosen not in reachable:
+                message += LIST_NO_LETTERS
+        self._choose(CHOICE + message)
+        return []
+
     def _review_entries(self) -> list[dict]:
         return self.kompan.notes.get(self.review["wpisy"])
 
     def _closing(self, proposed: list[dict]) -> list[dict]:
         """The notes to close from an AI answer, with their texts; the ones the
-        user chose to keep in this conversation are not shown again."""
+        user chose to keep (Zostaw) are not shown again."""
         found = {e["id"]: e for e in self.kompan.notes.entries()}
         closing, seen = [], set()
         for item in proposed:
-            if item["id"] in found and item["id"] not in self.kept and item["id"] not in seen:
+            if item["id"] in found and not found[item["id"]].get("zostawiona") and item["id"] not in seen:
                 seen.add(item["id"])
                 closing.append({"id": item["id"], "tekst": found[item["id"]]["tekst"], "zamiast": item["zamiast"]})
         return closing
@@ -1471,7 +1579,7 @@ class Conversation:
             self.log.write("notatka_zamknieta", wpis=removed, zamiast=item["zamiast"])
             self.info += NOTE_CLOSED.format(item["tekst"])
         else:  # Zostaw
-            self.kept.append(item["id"])
+            notes.keep(item["id"])
             self.log.write("notatka_zostaje", id=item["id"])
             self.info += NOTE_KEPT.format(item["tekst"])
         self.review["i"] += 1
@@ -1568,7 +1676,7 @@ class Conversation:
             self.log.write("wyjscie", status=self.status)
 
     def can_go_back(self) -> bool:
-        if self.status in (PRZEGLAD, PRZEKAZ, CZYTANIE, ZAPIS):
+        if self.status in (PRZEGLAD, PRZEKAZ, CZYTANIE, ZAPIS, LISTA):
             return False
         active = len(self.steps) - self.folded
         return active >= 2 if self.status == PYTANIE else active >= 1
@@ -1585,6 +1693,8 @@ class Conversation:
             return self._message_screen()[0]
         if self.status == ZAPIS:
             return self._poem_screen()[0]
+        if self.status == LISTA:
+            return self._list_screen()[0]
         if self.status == PRZEGLAD:
             return self._review_screen()[0]
         return self.steps[-1]["ai"]["wypowiedz"] if self.status == PYTANIE else ""
@@ -1596,12 +1706,20 @@ class Conversation:
             return self._message_screen()[1]
         if self.status == ZAPIS:
             return self._poem_screen()[1]
+        if self.status == LISTA:
+            return self._list_screen()[1]
         if self.status == PRZEGLAD:
             return self._review_screen()[1]
         return shown_options(self.steps[-1]["ai"]) if self.status == PYTANIE else []
 
+    def _fixed(self) -> list[str]:
+        """Blisko, Inne propozycje, Zmień temat - not under a summed up letter."""
+        if self.status != PYTANIE or self.steps[-1]["ai"].get("podsumowanie"):
+            return []
+        return FIXED
+
     def _options(self) -> list[str]:
-        return [*self._answers(), *(FIXED if self.status == PYTANIE else [])]
+        return [*self._answers(), *self._fixed()]
 
     def _audio(self, text: str) -> dict | None:
         return audio_of(self.kompan.narrator, text, self.kompan.audio_url)
@@ -1614,13 +1732,13 @@ class Conversation:
             text, answers = self._text(), self._answers()
             return {
                 "id": self.id,
-                "status": PRZEKAZ if self.status == ZAPIS else self.status,
+                "status": PRZEKAZ if self.status in (ZAPIS, LISTA) else self.status,
                 "tekst": text,
                 "audio": self._audio(text),
                 # The AI's answers (in a column in AP) and the fixed buttons
                 # (in the row below); one numbering for /odpowiedz
                 "opcje": self._buttons(answers, 1),
-                "stale": self._buttons(FIXED if self.status == PYTANIE else [], len(answers) + 1),
+                "stale": self._buttons(self._fixed(), len(answers) + 1),
                 "mozna_wrocic": self.can_go_back(),
                 "tytul": self.title(),
                 # Why BLAD: "internet" - AP says there is no connection (text "brak_internetu")
@@ -1632,5 +1750,6 @@ class Conversation:
             "id": self.id, "status": self.status, "otwarcie": self.opening,
             "streszczone": self.folded, "przeglad": self.review, "przekaz": self.message,
             "poprawa": self.fix_for, "informacja": self.info, "odpowiedz_na": self.reply_to,
-            "czytanie": self.reading, "wiersz": self.poem, "zostawione": self.kept, "bez_internetu": self.offline,
+            "czytanie": self.reading, "wiersz": self.poem, "migawka": self.snapshot, "lista": self.choosing,
+            "bez_internetu": self.offline,
             "kroki": self.steps})
