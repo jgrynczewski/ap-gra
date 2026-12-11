@@ -1,14 +1,17 @@
 """Poems written with Kompan (docs/kompan.md -> Wiersze).
 
 A finished poem is saved like a finished game: one file per poem in
-dane-kompan/wiersze/<id>.json, so the user can go back to it later (a board
-in AP - next stage). Saving the same title again in the same conversation
-(after "Popraw") makes a new version; the older texts stay in "wersje".
+dane-kompan/wiersze/<id>.json, so the user can go back to it later (the
+"Wiersze" board in AP). Saving the same title again in the same conversation
+(after "Popraw"), or in a conversation started to fix this poem, makes a new
+version; the older texts stay in "wersje". A removed poem goes to
+wiersze/usuniete/ - nothing is lost, it can be brought back by hand.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from datetime import datetime, timezone
@@ -48,12 +51,25 @@ class Poems:
         poems = [json.loads(p.read_text(encoding="utf-8")) for p in self.directory.glob("*.json")]
         return sorted(poems, key=lambda p: (p["utworzono"], p["id"]), reverse=True)
 
-    def save(self, title: str, text: str, conversation: str) -> tuple[dict, bool]:
-        """(the poem, True if it is a new version of one saved before)."""
+    def remove(self, pid: str) -> bool:
+        """Moves the poem to wiersze/usuniete/; False - no such poem."""
+        with self._lock:
+            path = self._path(pid)
+            if path is None or not path.is_file():
+                return False
+            removed = self.directory / "usuniete"
+            removed.mkdir(exist_ok=True)
+            os.replace(path, removed / path.name)
+            return True
+
+    def save(self, title: str, text: str, conversation: str, fixing: str = "") -> tuple[dict, bool]:
+        """(the poem, True if it is a new version of one saved before).
+        fixing - the id of the poem the conversation was started to fix."""
         with self._lock:
             self.directory.mkdir(parents=True, exist_ok=True)
             now = _now()
-            same = [p for p in self.all() if p.get("rozmowa") == conversation and _same(p["tytul"], title)]
+            same = [p for p in self.all() if (p.get("rozmowa") == conversation or (fixing and p["id"] == fixing))
+                    and _same(p["tytul"], title)]
             if same:
                 poem = same[0]
                 if poem["tekst"] == text:

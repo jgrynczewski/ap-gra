@@ -160,7 +160,8 @@ Skończony wiersz zostaje zapisany jak skończona gra, żeby można było do nie
 - Gdy AI w jednej odpowiedzi proponuje i zapis, i przekazanie - pokazany jest tylko zapis (prompt każe przekazanie zaproponować w następnej odpowiedzi)
 - Plik `dane-kompan/wiersze/<id>.json`: `tytul`, `tekst`, `utworzono`, `zmieniono`, `wersje` (poprzednie teksty `[{tekst, data}]`), `rozmowa`, `opublikowany` (na później). Ten sam tytuł zapisany ponownie w tej samej rozmowie - nowa wersja; w innej rozmowie - nowy wiersz
 - API: `GET /v1/kompan/wiersze` (lista od najnowszego), `GET /v1/kompan/wiersze/<id>` (cały wiersz)
-- Dalej: (2) kafel „Wiersze” w AP (lista, czytanie z nagraniami, „Napisz wiersz”, wyślij komuś, popraw z Kompanem), (3) import starych wierszy za zgodą użytkownika
+- Dla kafla „Wiersze” w AP (ablelab-plany#60, etap 2, część serwerowa): `POST /v1/kompan/wiersze/<id>/usun` przenosi plik do `dane-kompan/wiersze/usuniete/` (nic nie ginie, odzyskanie ręczne: przenieść plik z powrotem); `POST /v1/kompan/rozmowy` z `{"wiersz": "nowy"}` zaczyna rozmowę o nowym wierszu, a z `{"wiersz": "<id>"}` - poprawę zapisanego wiersza (AI dostaje go w otwarciu jako dane; zapis z tym samym tytułem to nowa wersja tego wiersza, pole `poprawiany_wiersz` w `stan.json`). Bez treści - zwykła nowa rozmowa, jak dotąd
+- Dalej: kafel „Wiersze” w AP (lista, czytanie z nagraniami, „Napisz wiersz”, wyślij komuś, popraw z Kompanem, usuń), import starych wierszy
 
 ### Sprawdzanie w internecie (2026-12, ablelab-plany#21)
 
