@@ -8,6 +8,11 @@ format of the work loop's counters (ablelab-plany petla/liczniki.jsonl):
      "usd": 1.23, "runs": 42, "done": "42 odpowiedzi AI", "session": null, "day": "2026-12-08"}
 
 "time" is the last AI answer of that day, "runs" the number of AI answers.
+Kompan's line has one more field, "quality" (ablelab-plany #74), to compare
+models: the mean cost of an answer, the answers wasted (rejected, dropped
+after WRÓĆ, stopped) and what they cost, the conversations of the day and
+their mean steps (user's choices), the ones stopped by the daily limit and
+the messages sent. Older lines have no "quality" and stay as they are.
 Numbers only, from the AI answers in the conversation logs - the same source
 as tools/koszty_kompana.py, not counted a second time; nothing from the
 conversations. Only finished days, each once; nothing is sent anywhere.
@@ -35,28 +40,69 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from engine.log import Log  # noqa: E402
 from kompan.koszty import SEARCH_PRICE, ZONE, cost  # noqa: E402
-from tools.koszty_kompana import ANSWERS, day_of  # noqa: E402
+from tools.koszty_kompana import ANSWERS, EVENTS, day_of  # noqa: E402
 
 FILE = "liczniki.jsonl"
 EVERY = 3600  # seconds between the checks of the thread
 # The log's token fields -> the counter's (petla/liczniki.jsonl)
 TOKENS = {"wejscie": "input", "wyjscie": "output", "z_pamieci": "cache_read", "do_pamieci": "cache_write"}
+# Wasted answers (tools/koszty_kompana.py EVENTS) -> the counter's
+WASTED = {"odrzucone": "rejected", "pominiete": "dropped", "przerwane": "stopped"}
+CHOICE, DAILY_LIMIT, SENT = "odpowiedz_uzytkownika", "limit_dzienny", "wiadomosc_do_wysylki"
+
+
+def answer_usd(entry: dict) -> float:
+    """What one logged AI answer cost, with its web searches."""
+    tokens = entry.get("tokeny") or {}
+    return (cost(entry.get("model") or "?", SimpleNamespace(input_tokens=tokens.get("wejscie") or 0,
+                                                             output_tokens=tokens.get("wyjscie") or 0,
+                                                             cache_creation_input_tokens=tokens.get("do_pamieci") or 0,
+                                                             cache_read_input_tokens=tokens.get("z_pamieci") or 0))
+            + (entry.get("wyszukiwania") or 0) * SEARCH_PRICE)
+
+
+def new_quality() -> dict:
+    return {"wasted": dict.fromkeys(WASTED.values(), 0), "wasted_usd": 0.0, "choices": 0,
+            "conversations": set(), "limited": set(), "messages_sent": 0}
 
 
 def day_totals(data: Path, since: date | None = None) -> dict[str, dict]:
-    """{day: {"models": Counter, "tokens": {...}, "usd", "runs", "last"}} for
-    the days after `since`, from data/rozmowy/*/log.jsonl."""
+    """{day: {"models": Counter, "tokens": {...}, "usd", "runs", "last", "quality": {...}}}
+    for the days after `since`, from data/rozmowy/*/log.jsonl."""
     days: dict[str, dict] = {}
+    quality: dict[str, dict] = {}
     start = since and datetime.combine(since + timedelta(days=1), datetime.min.time(), ZONE).timestamp()
     for path in sorted((data / "rozmowy").glob("*/log.jsonl")):
         if start and path.stat().st_mtime < start:
             continue  # the logs are only appended to: nothing after `since`
+        last_usd = 0.0  # the last AI answer: what a rejected or dropped one cost
         for entry in Log(path).entries():
+            kind = entry.get("rodzaj")
             tokens = entry.get("tokeny")
-            if entry.get("rodzaj") not in ANSWERS or not tokens:
+            if kind not in ANSWERS and kind not in EVENTS and kind not in (CHOICE, DAILY_LIMIT, SENT):
                 continue
+            usd = answer_usd(entry) if kind in ANSWERS and tokens else 0.0
+            if kind == "ai_odpowiedz":
+                last_usd = usd
             day = day_of(entry)
             if since and day <= since:
+                continue
+            q = quality.setdefault(day.isoformat(), new_quality())
+            if kind in EVENTS:
+                q["wasted"][WASTED[EVENTS[kind]]] += 1
+                # A dropped stream is paid as "ai_przerwane" (with the event "przerwana" after it)
+                if kind == "ai_przerwane":
+                    q["wasted_usd"] += usd
+                elif not entry.get("przerwana"):
+                    q["wasted_usd"] += last_usd
+            elif kind == CHOICE:
+                q["choices"] += 1
+                q["conversations"].add(path.parent.name)
+            elif kind == DAILY_LIMIT:
+                q["limited"].add(path.parent.name)
+            elif kind == SENT:
+                q["messages_sent"] += 1
+            if kind not in ANSWERS or not tokens:
                 continue
             totals = days.setdefault(day.isoformat(), {"models": Counter(), "tokens": dict.fromkeys(TOKENS.values(), 0),
                                                        "usd": 0.0, "runs": 0, "last": entry["czas"]})
@@ -64,22 +110,34 @@ def day_totals(data: Path, since: date | None = None) -> dict[str, dict]:
             totals["models"][model] += 1
             for field, key in TOKENS.items():
                 totals["tokens"][key] += tokens.get(field) or 0
-            totals["usd"] += (cost(model, SimpleNamespace(input_tokens=tokens.get("wejscie") or 0,
-                                                          output_tokens=tokens.get("wyjscie") or 0,
-                                                          cache_creation_input_tokens=tokens.get("do_pamieci") or 0,
-                                                          cache_read_input_tokens=tokens.get("z_pamieci") or 0))
-                              + (entry.get("wyszukiwania") or 0) * SEARCH_PRICE)
+            totals["usd"] += usd
             totals["runs"] += 1
             totals["last"] = max(totals["last"], entry["czas"])
+    for day, totals in days.items():
+        totals["quality"] = quality[day]
     return days
+
+
+def quality_field(totals: dict) -> dict:
+    """Numbers only: nothing of what was said or written."""
+    q = totals["quality"]
+    conversations = len(q["conversations"])
+    return {"usd_per_answer": round(totals["usd"] / totals["runs"], 4) if totals["runs"] else 0.0,
+            "wasted": q["wasted"], "wasted_usd": round(q["wasted_usd"], 4),
+            "conversations": conversations,
+            "steps_per_conversation": round(q["choices"] / conversations, 1) if conversations else 0.0,
+            "stopped_by_limit": len(q["limited"]), "messages_sent": q["messages_sent"]}
 
 
 def line(agent: str, day: str, totals: dict) -> dict:
     last = datetime.fromisoformat(totals["last"]).astimezone(timezone.utc)
-    return {"agent": agent, "time": last.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "model": ", ".join(model for model, _ in totals["models"].most_common()),
-            "tokens": totals["tokens"], "usd": round(totals["usd"], 4), "runs": totals["runs"],
-            "done": f"{totals['runs']} odpowiedzi AI", "session": None, "day": day}
+    result = {"agent": agent, "time": last.strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "model": ", ".join(model for model, _ in totals["models"].most_common()),
+              "tokens": totals["tokens"], "usd": round(totals["usd"], 4), "runs": totals["runs"],
+              "done": f"{totals['runs']} odpowiedzi AI", "session": None, "day": day}
+    if agent == "user.kompan":
+        result["quality"] = quality_field(totals)
+    return result
 
 
 def last_day(path: Path, agent: str) -> date | None:
