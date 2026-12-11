@@ -206,9 +206,30 @@ def poem(pid: str) -> dict:
     return found
 
 
+@app.post("/v1/kompan/wiersze/{pid}/usun")
+def remove_poem(pid: str) -> dict:
+    """USUŃ on the "Wiersze" board (after Tak): the file goes to wiersze/usuniete/."""
+    if not app.state.kompan.poems.remove(pid):
+        raise NotFound(f"Nie ma wiersza {pid!r}.")
+    return poems()
+
+
+class Start(BaseModel):
+    # The "Wiersze" board: "nowy" - NAPISZ WIERSZ; the id of a saved poem - POPRAW Z KOMPANEM
+    wiersz: str = ""
+
+
 @app.post("/v1/kompan/rozmowy")
-def start() -> dict:
-    return app.state.kompan.new().view()
+def start(body: Start | None = None) -> dict:
+    kompan = app.state.kompan
+    if body is None or not body.wiersz:
+        return kompan.new().view()
+    if body.wiersz == "nowy":
+        return kompan.new_poem().view()
+    conversation = kompan.fix_poem(body.wiersz)
+    if conversation is None:
+        raise NotFound(f"Nie ma wiersza {body.wiersz!r}.")
+    return conversation.view()
 
 
 @app.get("/v1/kompan/rozmowy/{cid}")
