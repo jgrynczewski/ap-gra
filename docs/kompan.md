@@ -217,7 +217,7 @@ dane-kompan/
   rozmowy/<id>/         log.jsonl (pełna historia), stan.json
   streszczenie.json     skrót wcześniejszych rozmów
   koszty.jsonl          koszt każdej odpowiedzi AI, liczony z tokenów
-  liczniki.jsonl        dzienne sumy tokenów i $ (tools/liczniki.py, format liczników pętli; kreator: dane/liczniki.jsonl)
+  liczniki.jsonl        dzienne sumy tokenów i $ oraz liczby jakości w polu quality (tools/liczniki.py, format liczników pętli; kreator: dane/liczniki.jsonl, bez quality)
   nagrania/             nagrania narratora
   notatki.json          wpisy: tekst, skąd wiadomo, data, czy potwierdzony; lista „to nieprawda”
   notatki-wersje/       poprzednie wersje notatek
