@@ -1260,6 +1260,42 @@ class PoemsTest(unittest.TestCase):
         self.assertIn("osobnej linii", " ".join(problems(said("Dobrze.", "A", "B", save=("T", "jeden wers")))))
         self.assertIn("2000", " ".join(problems(said("Dobrze.", "A", "B", save=("T", "a\n" * 1001)))))
 
+    def test_remove_keeps_the_file(self):
+        kompan, _, conversation = self.flow()
+        conversation.answer(1)  # Zapisz
+        [poem] = kompan.poems.all()
+        self.assertTrue(kompan.poems.remove(poem["id"]))
+        self.assertEqual((kompan.poems.all(), kompan.poems.get(poem["id"])), ([], None))
+        kept = json.loads((kompan.data / "wiersze" / "usuniete" / f"{poem['id']}.json").read_text(encoding="utf-8"))
+        self.assertEqual(kept["tekst"], SAVED_POEM[1])
+        self.assertFalse(kompan.poems.remove(poem["id"]))
+        self.assertFalse(kompan.poems.remove("../koszty"))
+
+    def test_fix_with_kompan_makes_a_new_version(self):
+        better = SAVED_POEM[1].replace("spokojnie", "z uśmiechem")
+        kompan, client, conversation = self.flow(said("Co zmienić?", "Koniec", "Początek"),
+                                                 said("Teraz lepiej?", "Tak", "Nie", save=(SAVED_POEM[0], better)))
+        conversation.answer(1)  # Zapisz
+        [poem] = kompan.poems.all()
+        self.assertIsNone(kompan.fix_poem("nie-ma"))
+        fixing = kompan.fix_poem(poem["id"])
+        opening = client.calls[1]["messages"][0]["content"][0]["text"]
+        self.assertIn("poprawić swój zapisany wiersz „Ulewa”", opening)
+        self.assertIn(SAVED_POEM[1], opening)
+        # After a restart the conversation still knows which poem it fixes
+        fixing = type(fixing)(fixing.directory, kompan)
+        fixing.answer(1)
+        fixing.answer(1)  # Zapisz
+        self.assertEqual(fixing.view()["tekst"], "Zapisałem nową wersję wiersza „Ulewa”.")
+        [again] = kompan.poems.all()
+        self.assertEqual((again["id"], again["tekst"], [v["tekst"] for v in again["wersje"]]),
+                         (poem["id"], better, [SAVED_POEM[1]]))
+
+    def test_new_poem_opening(self):
+        kompan, client = make(A2)
+        kompan.new_poem()
+        self.assertIn("chce napisać nowy wiersz", client.calls[0]["messages"][0]["content"][0]["text"])
+
     @unittest.skipIf(TestClient is None, "fastapi not installed")
     def test_api(self):
         kompan, _, conversation = self.flow()
@@ -1274,6 +1310,26 @@ class PoemsTest(unittest.TestCase):
             self.assertEqual(api.get("/v1/kompan/wiersze/nie-ma").status_code, 404)
             self.assertEqual(api.get("/v1/kompan/wiersze/..%2F..").status_code, 404)
             self.assertIn("zapisz", api.get("/v1/kompan/health").json()["interface"])
+            self.assertEqual(api.post("/v1/kompan/rozmowy", json={"wiersz": "nie-ma"}).status_code, 404)
+            self.assertEqual(api.post("/v1/kompan/wiersze/nie-ma/usun").status_code, 404)
+            self.assertEqual(api.post(f"/v1/kompan/wiersze/{entry['id']}/usun").json(), {"wiersze": []})
+            self.assertEqual(api.get(f"/v1/kompan/wiersze/{entry['id']}").status_code, 404)
+        finally:
+            app.state.kompan = old
+
+    @unittest.skipIf(TestClient is None, "fastapi not installed")
+    def test_api_start(self):
+        kompan, client = make(A2, A2, A2)
+        old = app.state.kompan
+        app.state.kompan = kompan
+        try:
+            api = TestClient(app)
+            self.assertEqual(api.post("/v1/kompan/rozmowy").status_code, 200)  # AP without a body
+            self.assertEqual(api.post("/v1/kompan/rozmowy", json={"wiersz": "nowy"}).status_code, 200)
+            self.assertIn("chce napisać nowy wiersz", client.calls[1]["messages"][0]["content"][0]["text"])
+            poem, _ = kompan.poems.save(*SAVED_POEM, "inna-rozmowa")
+            self.assertEqual(api.post("/v1/kompan/rozmowy", json={"wiersz": poem["id"]}).status_code, 200)
+            self.assertIn("„Ulewa”", client.calls[2]["messages"][0]["content"][0]["text"])
         finally:
             app.state.kompan = old
 
@@ -1482,6 +1538,19 @@ class LetterTest(unittest.TestCase):
         self.assertEqual(texts(view["opcje"]), [SEND, FIX, DONT_SEND])
         conversation.answer(1)  # Wyślij
         self.assertIn(body, mailbox.mails[0][2])
+
+    def test_after_sending_the_buttons_are_as_usual(self):
+        data = Path(tempfile.mkdtemp())
+        people(data, "Mama")
+        kompan, client = make(said("Coś jeszcze?", "Tak", "Nie", message=("Wysłać?", "Przyjdę.", ["Mama"]),
+                                   letter=True), PART, data=data, send=Mailbox())
+        conversation = kompan.new()
+        conversation.answer(1)  # Mama
+        conversation.answer(texts(conversation.view()["opcje"]).index(SEND) + 1)
+        conversation.answer(texts(conversation.view()["opcje"]).index(NEXT) + 1)  # after the result
+        conversation.answer(len(conversation.view()["opcje"]) + 3)  # Zmień temat
+        self.assertIn(") " + ZMIEN_TEMAT + " (Wiadomość wysłana", client.calls[-1]["messages"][-1]["content"][0]["text"])
+        self.assertFalse(conversation.steps[-1]["ai"]["letter"])  # the AI left "letter" on
 
     def test_rules(self):
         self.assertEqual(problems(said("Co?", "A", "B", letter=True,
