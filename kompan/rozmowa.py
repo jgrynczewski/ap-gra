@@ -989,15 +989,15 @@ class Conversation:
                 self.review = {"etap": "zamknij", "zamknij": closing, "i": 0}
                 self.status = PRZEGLAD
                 self.log.write("zamkniecie_start", notatki=closing)
-            if closing and self.status != PRZEGLAD:
-                # Another screen went first: the AI may propose it again later
-                self.info += CLOSE_NOT_SHOWN
-                self.log.write("zamkniecie_pominiete", notatki=closing)
             elif answer["pora_na_przeglad"] and notes.review_due():
                 entries = notes.pending()[:REVIEW_MAX]
                 self.review = {"wpisy": [e["id"] for e in entries], "etap": "lista", "i": 0}
                 self.status = PRZEGLAD
                 self.log.write("przeglad_start", wpisy=entries)
+            if closing and self.status != PRZEGLAD:
+                # Another screen went first: the AI may propose it again later
+                self.info += CLOSE_NOT_SHOWN
+                self.log.write("zamkniecie_pominiete", notatki=closing)
             self._shown()
             self._save()
 
