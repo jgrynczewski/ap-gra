@@ -654,6 +654,16 @@ class ReplyTest(unittest.TestCase):
         conversation.answer(options.index(SEND) + 1)
         self.assertEqual(mailbox.mails[0][1], "Re: Obiad")
 
+    def test_review_never_hides_a_message(self):
+        five = [{"tekst": f"Wpis {n}.", "skad": "uzytkownik"} for n in range(1, 6)]
+        answer = said("A co jutro?", "Nic", "Spacer", mail=True, review=True)
+        kompan, _, _ = setup(said("Jak minął dzień?", "Dobrze", "Źle"), answer)
+        conversation = kompan.new()
+        kompan.notes.add(five, "wczesniej")
+        kompan.correspondence.receive(mail())
+        conversation.answer(1)
+        self.assertEqual(conversation.view()["status"], CZYTANIE)
+
     def test_news_of_a_message_is_not_lost_after_back(self):
         kompan, client, _ = setup(said("Jak minął dzień?", "Dobrze", "Źle"), said("A co jutro?", "Nic", "Spacer"),
                                   said("A co jutro?", "Nic", "Spacer"))
