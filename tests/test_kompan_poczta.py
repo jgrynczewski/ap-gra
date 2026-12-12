@@ -568,6 +568,29 @@ class ReplyTest(unittest.TestCase):
             conversation.answer(1)  # Wyślij
             self.assertEqual(mailbox.mails[0][:2], ("jurek@example.com", "Re: Ciocia"))
 
+    def test_a_reply_put_away_stays_a_reply(self):
+        # Odpowiedz -> a letter part by part -> Zmień temat -> Odłóż list -> back to it next time
+        part = said("Co napiszemy najpierw?", "Że przyjdę", "Że zadzwonię", title="Odpowiedź Mamie", letter=True)
+        answer = ("Wysłać?", "Przyjdę w niedzielę.", ["Mama"], "Cześć Mamo,")
+        kompan, client, mailbox = setup(part, said("Dobrze. O czym teraz?", "Mecz", "Pogoda"),
+                                        {"streszczenie": "Odłożona odpowiedź Mamie."},
+                                        said("Wracamy do listu do Mamy?", "Tak", "Nie"),
+                                        said("Dobrze.", "OK", "Dalej", message=answer, letter=True))
+        kompan.correspondence.receive(mail())
+        kompan.mailbox.start("nowe")
+        kompan.mailbox.answer(1)  # Odpowiedz
+        conversation = kompan.get(kompan.mailbox.view()["rozmowa"])
+        conversation.answer(len(conversation.view()["opcje"]) + 3)  # Zmień temat
+        conversation.answer(2)  # Odłóż list
+        self.assertIsNone(conversation.reply_to)  # a later message here is a new one
+        again = kompan.new()
+        opening = json.dumps(client.calls[-1]["messages"][0], ensure_ascii=False)
+        self.assertIn("To odpowiedź na wiadomość od: Mama, temat „Obiad”", opening)
+        again.answer(1)  # Tak
+        self.assertEqual((again.view()["status"], again.message["odpowiedz"]), (PRZEKAZ, True))
+        again.answer(texts(again.view()["opcje"]).index(SEND) + 1)
+        self.assertEqual(mailbox.mails[0][:2], ("mama@example.com", "Re: Obiad"))
+
     def test_never_back_to_a_machine(self):
         # A mail from mailer-daemon not taken for a bounce: the letter goes to the person chosen
         for names in (["Jurek"], [], ["Mail Delivery Subsystem"]):

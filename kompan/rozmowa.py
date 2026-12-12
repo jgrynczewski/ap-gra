@@ -23,14 +23,14 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from engine.log import Log
-from engine.screen import MAX_LINES, text_lines
+from engine.screen import MAX_LINES, PARAGRAPH_GAP, text_lines
 from kreator.ai import AI, AICancelled, AIError
 from kreator.rozmowa import audio_of, new_id
 
 from .koszty import Costs
 from .notatki import GUESS, MAX_NEW, NOTE_CHARS, REVIEW_MAX, USER, Notes, day
 from .poczta import (CLOSED, FROM, NEW as NEW_MAIL, TO, WAITING as MAIL_WAITING, Checker, Correspondence, no_reply,
-                     parts, writer)
+                     mail_lines, parts, writer)
 from .skrzynka import (FORWARD, LATER, NEXT, NO_REPLY, REPLY, CLOSED_TEXT, TEXTS as MAIL_TEXTS, Mailbox, Reader, pages,
                        people_count, postponed_news)
 from .stan import Source, State, changes_text
@@ -93,9 +93,12 @@ SCHEMA = {
         "o_osobe": {"type": "boolean"},
         # The question sums up a letter before it is written: the code gives Tak / Nie / Popraw
         "podsumowanie": {"type": "boolean"},
+        # A letter is being written, part by part: Inne propozycje and Zmień temat
+        # mean something else then, and Zmień temat offers Odłóż list
+        "letter": {"type": "boolean"},
     },
     "required": ["wypowiedz", "opcje", "tytul_rozmowy", "zapamietaj", "pora_na_przeglad", "nieaktualne",
-                 "pora_na_wiadomosc", "przekaz", "wiersz", "szukaj", "o_osobe", "podsumowanie"],
+                 "pora_na_wiadomosc", "przekaz", "wiersz", "szukaj", "o_osobe", "podsumowanie", "letter"],
     "additionalProperties": False,
 }
 SUMMARY_SCHEMA = {
@@ -158,8 +161,9 @@ CLOSE_NOT_SHOWN = " (Propozycja z pola nieaktualne nie została pokazana: najpie
 RECENT_SENT = 5
 
 # Passing something on: screens made by the code, no AI
-# The message with its greeting must fit the screen with the recipients and "Wysłać?"
-MESSAGE_CHARS, GREETING_CHARS = 220, 40
+# A letter is written part by part, so it may be longer than one screen: the
+# confirmation shows it in parts with Dalej (like a poem), "Wysłać?" on the last one
+MESSAGE_CHARS, GREETING_CHARS = 900, 40
 SUBJECT_CHARS = 60  # the prompt asks for 40
 # A poem goes whole, in one mail, verse under verse; the confirmation shows it
 # in parts with Dalej (like a message being read), "Wysłać?" on the last one
@@ -231,6 +235,24 @@ SEARCH_FAILED = " (Nie udało się sprawdzić tego w internecie.)"
 SEARCH_LIMIT = " (Na dziś wyczerpał się limit sprawdzania w internecie.)"
 
 RETURN_LABEL = "Wróć do rozmowy: "
+
+# Writing a letter part by part (the AI's field "letter"): the fixed buttons
+# mean something else, Zmień temat leads to a screen made by the code
+LETTER_OTHER = ("Inne propozycje (piszecie list: daj też zupełnie inne rzeczy do napisania w nim, "
+                "nie tylko to samo innymi słowami)")
+LETTER_ASK = "Co z listem?"
+LETTER_NEW_TOPIC, LETTER_LATER, LETTER_GO_ON = "Inny temat w liście", "Odłóż list", "Piszemy dalej"
+LETTER_TOPIC_TOLD = "Zmień temat (w tym samym liście: zaproponuj coś wyraźnie innego do napisania w nim)"
+LETTER_PUT_AWAY_TOLD = ("Odłóż list (ta osoba odkłada ten list na później: system go zapamiętał i zaproponuje "
+                        "powrót do niego w następnej rozmowie; teraz zaproponuj coś innego, już nie list)")
+# The letter put away: told once, at the start of the next new conversation
+LETTER_DRAFT = "odlozony_list.json"
+LETTER_STEPS = 8  # the last exchanges of the letter kept for later
+LETTER_PUT_AWAY = ("(Ta osoba odłożyła wcześniej list, „{title}”.{reply} Jego ostatnie wymiany:\n{exchanges}\n"
+                   "Zaproponuj powrót do tego listu jako jedną z odpowiedzi do wyboru, obok innych propozycji.)")
+# A reply put away stays a reply: the code keeps its topic for the next conversation
+LETTER_PUT_AWAY_REPLY = (" To odpowiedź na wiadomość od: {osoba}, temat „{temat}”; po powrocie list "
+                         "do tej osoby idzie jako odpowiedź w tym temacie.")
 
 # Saving a poem: screens made by the code, no AI. The poem in parts with
 # Dalej (like a poem being sent), the question on the last one
@@ -323,6 +345,8 @@ CZYTANIE = "czytanie"  # a message from someone, read during the conversation
 ZAPIS = "zapis"
 # Choosing someone from the list of people; AP gets "przekaz" too
 LISTA = "lista"
+# Zmień temat while writing a letter: another topic, Odłóż list, go on; AP gets "przekaz" too
+LETTER = "letter"
 
 ZONE = ZoneInfo("Europe/Warsaw")
 DAYS = ("poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela")
@@ -726,15 +750,40 @@ class Kompan:
         steps = latest.steps[-INTERRUPTED_STEPS:]
         return INTERRUPTED.format(tytul=latest.title(), wymiany="\n\n".join(latest.exchange(s) for s in steps))
 
+    def put_away_letter(self, conversation: Conversation) -> None:
+        """Odłóż list: its last exchanges wait for the next new conversation."""
+        _write_json(self.data / LETTER_DRAFT, {
+            "title": conversation.title(), "conversation": conversation.id, "reply_to": conversation.reply_to,
+            "exchanges": "\n\n".join(conversation.exchange(step) for step in conversation.letter_steps())})
+
+    def letter_put_away(self) -> tuple[str, dict | None]:
+        """The letter put away, for the opening of a new conversation - once;
+        with the topic it answered (None - a new message)."""
+        path = self.data / LETTER_DRAFT
+        if not path.is_file():
+            return "", None
+        try:
+            draft = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            draft = None
+        path.unlink(missing_ok=True)
+        if not draft:
+            return "", None
+        reply = draft.get("reply_to")
+        told = LETTER_PUT_AWAY_REPLY.format(**reply) if reply else ""
+        return LETTER_PUT_AWAY.format(title=draft["title"], reply=told, exchanges=draft["exchanges"]), reply
+
     def new(self, opening: str = "", reply: dict | None = None, fixing: str = "") -> Conversation:
         """fixing - the id of a saved poem this conversation fixes (new_poem / fix_poem)."""
         with self._lock:
+            put_away = None
             if not opening:
-                note = self.interrupted()
-                opening = f"{START} {note}" if note else ""
+                letter, put_away = self.letter_put_away()
+                notes = [note for note in (self.interrupted(), letter) if note]
+                opening = " ".join([START, *notes]) if notes else ""
             conversation = Conversation(self.conversations_dir / new_id(), self)
             self._conversations[conversation.id] = conversation
-            conversation.reply_to = reply
+            conversation.reply_to = reply or put_away
             conversation.fixing = fixing
             changes, conversation.snapshot = self.state.changes()
             conversation.start(opening, changes_text(changes))
@@ -860,6 +909,8 @@ class Conversation:
         # Saving a poem in progress: {"etap": "pokaz" | "zapisany", "tytul", "tekst", "czesc", "wynik"}
         self.poem: dict | None = None
         self.fixing = ""  # the saved poem this conversation was started to fix (Kompan.fix_poem)
+        # The letter was sent or dropped: the step shown and the next AI answer are not a letter any more
+        self.letter_closed = False
         # Choosing someone from the list of people: {"strona": page}
         self.choosing: dict | None = None
         self._generation = 0  # bumped by WRÓĆ - older AI answers are dropped
@@ -876,6 +927,7 @@ class Conversation:
             self.reply_to, self.reading = saved.get("odpowiedz_na"), saved.get("czytanie")
             self.poem = saved.get("wiersz")
             self.fixing = saved.get("poprawiany_wiersz", "")
+            self.letter_closed = saved.get("letter_closed", False)
             self.snapshot = saved.get("migawka")
             self.choosing = saved.get("lista")
             self.offline = saved.get("bez_internetu", False)
@@ -958,6 +1010,9 @@ class Conversation:
             if generation != self._generation:
                 self.log.write("odpowiedz_ai_pominieta", powod="użytkownik wrócił")
                 return
+            if self.letter_closed:
+                answer["letter"] = False
+                self.letter_closed = False
             self.steps.append({"ai": answer, "wybor": None})
             if self.snapshot is not None:
                 # The AI has heard about the changes: the next conversation starts from here
@@ -1043,7 +1098,8 @@ class Conversation:
                                    "tekst": (answer.get("wiersz") or {}).get("tekst", "").strip()},
                         "szukaj": lookup,
                         "o_osobe": listed and not summing_up and bool(answer.get("o_osobe")),
-                        "podsumowanie": summing_up}
+                        "podsumowanie": summing_up,
+                        "letter": bool(answer.get("letter"))}
             self.log.write("odpowiedz_ai_odrzucona", proba=attempt, problemy=found)
             messages = messages + [
                 {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
@@ -1102,7 +1158,7 @@ class Conversation:
     def answer(self, number: int) -> None:
         with self._lock:
             options = self._options()
-            if self.status not in (PYTANIE, PRZEGLAD, PRZEKAZ, CZYTANIE, ZAPIS, LISTA):
+            if self.status not in (PYTANIE, PRZEGLAD, PRZEKAZ, CZYTANIE, ZAPIS, LISTA, LETTER):
                 raise ConversationError(f"Teraz nie można odpowiadać (stan: {self.status}).")
             if not 1 <= number <= len(options):
                 raise ConversationError(f"Nie ma opcji {number}.")
@@ -1118,13 +1174,20 @@ class Conversation:
                 record, sending = self._poem_answer(chosen), []
             elif self.status == LISTA:
                 record, sending = self._list_answer(chosen), []
+            elif self.status == LETTER:
+                self._letter_answer(chosen)
+                return
             elif self.status != PRZEKAZ:
                 last = self.steps[-1]["ai"]
                 if last.get("o_osobe") and number == len(shown_options(last)):
                     record, sending = self._list_start(), []
+                elif self._in_letter(last) and chosen == ZMIEN_TEMAT:
+                    record, sending = self._letter_start(), []
                 else:
                     if last.get("podsumowanie"):
                         message = CHOICE + SUMMARY_ANSWERS[chosen]
+                    elif self._in_letter(last) and chosen == INNE_PROPOZYCJE:
+                        message = LETTER_OTHER
                     else:
                         message = chosen if chosen in FIXED else CHOICE + chosen
                     lookup = last.get("szukaj") or NO_SEARCH
@@ -1255,11 +1318,23 @@ class Conversation:
         return f"{greeting}{between}{flow['tresc']}" if greeting else flow["tresc"]
 
     def _confirmation(self, flow: dict) -> list[str]:
-        """The screens of the confirmation: one for a message, for a poem as
-        many as needed (verses kept, "Wysłać?" on the last one)."""
-        if not flow.get("wiersz"):
-            return [message_text(flow["odbiorcy"], self._letter(flow, " "))]
-        return parts(message_text(flow["odbiorcy"], self._letter(flow)), POEM_LINES, verses=True)
+        """The screens of the confirmation: one for a short message, for a long
+        letter or a poem as many as needed (verses kept, "Wysłać?" on the last one)."""
+        if flow.get("wiersz"):
+            return parts(message_text(flow["odbiorcy"], self._letter(flow)), POEM_LINES, verses=True)
+        whole = message_text(flow["odbiorcy"], self._letter(flow, " "))
+        if mail_lines(whole) <= POEM_LINES:
+            return [whole]
+        # A long letter: "Do: ..." above its beginning, "Wysłać?" under its end
+        head = FOR.format(", ".join(flow["odbiorcy"]))
+        screens = parts(self._letter(flow, " "), POEM_LINES, first=POEM_LINES - mail_lines(head) - PARAGRAPH_GAP)
+        screens[0] = f"{head}\n\n{screens[0]}"
+        last = f"{screens[-1]}\n\n{SEND_ASK}"
+        if mail_lines(last) <= POEM_LINES:
+            screens[-1] = last
+        else:
+            screens.append(SEND_ASK)
+        return screens
 
     def _proposal_texts(self, flow: dict) -> list[str]:
         if flow["etap"] == "potwierdz":
@@ -1476,6 +1551,7 @@ class Conversation:
     def _message_end(self, info: str, result: str) -> str:
         self.info += info
         self.message = None
+        self.letter_closed = True
         self.status = PYTANIE
         self.log.write("przekaz_koniec", wynik=result)
         self._shown()
@@ -1574,6 +1650,44 @@ class Conversation:
                 message += LIST_NO_LETTERS
         self._choose(CHOICE + message)
         return []
+
+    # --- Zmień temat while writing a letter (no AI) -----------------------
+
+    def _in_letter(self, ai: dict) -> bool:
+        return bool(ai.get("letter")) and not self.letter_closed
+
+    def letter_steps(self) -> list[dict]:
+        """The steps of the letter being written (and the one before, which
+        usually says who it is for), the last LETTER_STEPS of them."""
+        start = len(self.steps)
+        while start and self.steps[start - 1]["ai"].get("letter"):
+            start -= 1
+        return self.steps[max(start - 1, 0):][-LETTER_STEPS:]
+
+    @staticmethod
+    def _letter_screen() -> tuple[str, list[str]]:
+        return LETTER_ASK, [LETTER_NEW_TOPIC, LETTER_LATER, LETTER_GO_ON]
+
+    def _letter_start(self) -> list[str]:
+        """Zmień temat while writing a letter; the texts to record."""
+        self.status = LETTER
+        self.log.write("list_zmien_temat")
+        self._shown()
+        self._save()
+        return [LETTER_ASK, *self._letter_screen()[1]]
+
+    def _letter_answer(self, chosen: str) -> None:
+        self.status = PYTANIE
+        self.log.write("list_wybor", wybor=chosen)
+        if chosen == LETTER_GO_ON:  # the same question again, no AI
+            self._shown()
+            self._save()
+        elif chosen == LETTER_LATER:
+            self.kompan.put_away_letter(self)
+            self.reply_to = None  # kept with the letter; a later message here is a new one
+            self._choose(LETTER_PUT_AWAY_TOLD)
+        else:
+            self._choose(LETTER_TOPIC_TOLD)
 
     def _review_entries(self) -> list[dict]:
         return self.kompan.notes.get(self.review["wpisy"])
@@ -1697,7 +1811,7 @@ class Conversation:
             self.log.write("wyjscie", status=self.status)
 
     def can_go_back(self) -> bool:
-        if self.status in (PRZEGLAD, PRZEKAZ, CZYTANIE, ZAPIS, LISTA):
+        if self.status in (PRZEGLAD, PRZEKAZ, CZYTANIE, ZAPIS, LISTA, LETTER):
             return False
         active = len(self.steps) - self.folded
         return active >= 2 if self.status == PYTANIE else active >= 1
@@ -1716,6 +1830,8 @@ class Conversation:
             return self._poem_screen()[0]
         if self.status == LISTA:
             return self._list_screen()[0]
+        if self.status == LETTER:
+            return self._letter_screen()[0]
         if self.status == PRZEGLAD:
             return self._review_screen()[0]
         return self.steps[-1]["ai"]["wypowiedz"] if self.status == PYTANIE else ""
@@ -1729,6 +1845,8 @@ class Conversation:
             return self._poem_screen()[1]
         if self.status == LISTA:
             return self._list_screen()[1]
+        if self.status == LETTER:
+            return self._letter_screen()[1]
         if self.status == PRZEGLAD:
             return self._review_screen()[1]
         return shown_options(self.steps[-1]["ai"]) if self.status == PYTANIE else []
@@ -1753,7 +1871,7 @@ class Conversation:
             text, answers = self._text(), self._answers()
             return {
                 "id": self.id,
-                "status": PRZEKAZ if self.status in (ZAPIS, LISTA) else self.status,
+                "status": PRZEKAZ if self.status in (ZAPIS, LISTA, LETTER) else self.status,
                 "tekst": text,
                 "audio": self._audio(text),
                 # The AI's answers (in a column in AP) and the fixed buttons
@@ -1772,5 +1890,5 @@ class Conversation:
             "streszczone": self.folded, "przeglad": self.review, "przekaz": self.message,
             "poprawa": self.fix_for, "informacja": self.info, "odpowiedz_na": self.reply_to,
             "czytanie": self.reading, "wiersz": self.poem, "poprawiany_wiersz": self.fixing, "migawka": self.snapshot, "lista": self.choosing,
-            "bez_internetu": self.offline,
+            "bez_internetu": self.offline, "letter_closed": self.letter_closed,
             "kroki": self.steps})
