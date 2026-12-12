@@ -507,6 +507,16 @@ class MemoryTest(unittest.TestCase):
         self.assertTrue(client.calls[2]["messages"][-1]["content"][0]["text"].endswith(
             f"(Wpisów czekających na przegląd: {REVIEW_AT})"))
 
+    def test_review_never_hides_a_letter_or_a_poem(self):
+        for extra, status in (({"message": ("Wysłać?", "Przyjdę.", ["Mama"])}, PRZEKAZ),
+                              ({"save": SAVED_POEM}, ZAPIS)):
+            data = Path(tempfile.mkdtemp())
+            people(data, "Mama")
+            kompan, _ = make(said("A co u Ciebie?", "Dobrze", "Źle", notes=FIVE[3:], review=True, **extra),
+                             data=data, send=Mailbox())
+            kompan.notes.add([{"tekst": t, "skad": s} for t, s in FIVE[:3]], "wczesniej")
+            self.assertEqual(kompan.new().status, status, extra)
+
     def test_review_needs_the_ai_and_enough_entries(self):
         kompan, _ = make(said("A?", "B", "C", notes=FIVE[:3], review=True))
         self.assertEqual(kompan.new().status, PYTANIE)  # 3 entries
