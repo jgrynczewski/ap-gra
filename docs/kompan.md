@@ -161,7 +161,8 @@ Skończony wiersz zostaje zapisany jak skończona gra, żeby można było do nie
 - Plik `dane-kompan/wiersze/<id>.json`: `tytul`, `tekst`, `utworzono`, `zmieniono`, `wersje` (poprzednie teksty `[{tekst, data}]`), `rozmowa`, `opublikowany` (na później). Ten sam tytuł zapisany ponownie w tej samej rozmowie - nowa wersja; w innej rozmowie - nowy wiersz
 - API: `GET /v1/kompan/wiersze` (lista od najnowszego), `GET /v1/kompan/wiersze/<id>` (cały wiersz)
 - Dla kafla „Wiersze” w AP (ablelab-plany#60, etap 2, część serwerowa): `POST /v1/kompan/wiersze/<id>/usun` przenosi plik do `dane-kompan/wiersze/usuniete/` (nic nie ginie, odzyskanie ręczne: przenieść plik z powrotem); `POST /v1/kompan/rozmowy` z `{"wiersz": "nowy"}` zaczyna rozmowę o nowym wierszu, a z `{"wiersz": "<id>"}` - poprawę zapisanego wiersza (AI dostaje go w otwarciu jako dane; zapis z tym samym tytułem to nowa wersja tego wiersza, pole `poprawiany_wiersz` w `stan.json`). Bez treści - zwykła nowa rozmowa, jak dotąd
-- Dalej: kafel „Wiersze” w AP (lista, czytanie z nagraniami, „Napisz wiersz”, wyślij komuś, popraw z Kompanem, usuń), import starych wierszy
+- Import starych wierszy (2026-12-12, ablelab-plany#82): `tools/import_wierszy.py` - jednorazowo, na komputerze z AP po kopii `dane-kompan/`. Rozmowy od 2026-11-20 po kolei do AI (Claude API, domyślnie Sonnet), które wyławia wiersze z wypowiedzi AI; ostatnia wersja to wiersz, wcześniejsze w `wersje`, data = data rozmowy, pole `import`. Bez `--wyslij` tylko szacunek kosztu; z `--wyslij` pyta „tak”; powyżej `--limit-usd` (1 $) nic nie wysyła. Zrobione rozmowy w `wiersze_import.json`, zapytania w `wiersze_import.jsonl`; wiersz, który już jest (też usunięty), nie wraca. Koszt nie liczy się do dziennego limitu Kompana
+- Dalej: kafel „Wiersze” w AP (lista, czytanie z nagraniami, „Napisz wiersz”, wyślij komuś, popraw z Kompanem, usuń)
 
 ### Sprawdzanie w internecie (2026-12, ablelab-plany#21)
 
