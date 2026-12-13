@@ -1297,6 +1297,47 @@ class PoemsTest(unittest.TestCase):
         self.assertEqual((again["id"], again["tekst"], [v["tekst"] for v in again["wersje"]]),
                          (poem["id"], better, [SAVED_POEM[1]]))
 
+    def test_send_a_saved_poem_unchanged(self):
+        changed = SAVED_POEM[1].replace("Deszcz", "Grad")
+        offer = ("Wysłać Mamie wiersz „Ulewa”?", changed, ["Mama"], "Cześć Mamo,", "Ulewa")
+        mailbox = Mailbox()
+        data = Path(tempfile.mkdtemp())
+        people(data, "Mama")
+        kompan, client = make(said("Komu wysłać wiersz?", "Mamie", "Tacie"),
+                              said("Dobrze.", "Tak", "Nie", message=offer, poem=True), data=data, send=mailbox)
+        poem, _ = kompan.poems.save(*SAVED_POEM, "inna-rozmowa")
+        self.assertIsNone(kompan.send_poem("nie-ma"))
+        conversation = kompan.send_poem(poem["id"])
+        opening = client.calls[0]["messages"][0]["content"][0]["text"]
+        self.assertIn("chce wysłać komuś swój zapisany wiersz „Ulewa”", opening)
+        self.assertIn(SAVED_POEM[1], opening)
+        # After a restart the conversation still knows which poem it sends
+        conversation = type(conversation)(conversation.directory, kompan)
+        conversation.answer(1)  # Mamie
+        self.assertEqual(conversation.status, PRZEKAZ)
+        self.assertEqual(conversation.message["tresc"], SAVED_POEM[1])  # the saved poem, not the AI's
+        conversation.answer(1)  # Mama - the only one, straight to the confirmation
+        view = conversation.view()
+        while texts(view["opcje"]) == [NEXT]:
+            conversation.answer(1)
+            view = conversation.view()
+        self.assertEqual(texts(view["opcje"]), [SEND, FIX, DONT_SEND])
+        conversation.answer(1)  # Wyślij
+        [(to, subject, body)] = mailbox.mails
+        self.assertEqual((to, subject), ("mama@example.com", "Ulewa"))
+        self.assertIn(SAVED_POEM[1], body)
+        self.assertNotIn("Grad", body)
+
+    def test_send_poem_only_changes_poems(self):
+        """Another letter in the same conversation stays as the AI wrote it."""
+        kompan, _ = make(A2)
+        poem, _ = kompan.poems.save(*SAVED_POEM, "inna-rozmowa")
+        conversation = kompan.send_poem(poem["id"])
+        self.assertEqual(conversation._sent_text({"tresc": " Będę o piątej. ", "wiersz": False}),
+                         "Będę o piątej.")
+        self.assertEqual(conversation._sent_text({"tresc": "", "wiersz": True}), "")
+        self.assertEqual(conversation._sent_text({"tresc": "inny\ntekst", "wiersz": True}), SAVED_POEM[1])
+
     def test_new_poem_opening(self):
         kompan, client = make(A2)
         kompan.new_poem()
@@ -1325,7 +1366,7 @@ class PoemsTest(unittest.TestCase):
 
     @unittest.skipIf(TestClient is None, "fastapi not installed")
     def test_api_start(self):
-        kompan, client = make(A2, A2, A2)
+        kompan, client = make(A2, A2, A2, A2)
         old = app.state.kompan
         app.state.kompan = kompan
         try:
@@ -1336,6 +1377,16 @@ class PoemsTest(unittest.TestCase):
             poem, _ = kompan.poems.save(*SAVED_POEM, "inna-rozmowa")
             self.assertEqual(api.post("/v1/kompan/rozmowy", json={"wiersz": poem["id"]}).status_code, 200)
             self.assertIn("„Ulewa”", client.calls[2]["messages"][0]["content"][0]["text"])
+            send = api.post("/v1/kompan/rozmowy", json={"wiersz": poem["id"], "cel": "wyslij"})
+            self.assertEqual(send.status_code, 200)
+            self.assertIn("chce wysłać komuś", client.calls[3]["messages"][0]["content"][0]["text"])
+            self.assertEqual(api.post("/v1/kompan/rozmowy", json={"wiersz": "nie-ma", "cel": "wyslij"}).status_code,
+                             404)
+            self.assertEqual(api.post("/v1/kompan/rozmowy", json={"wiersz": poem["id"], "cel": "inny"}).status_code,
+                             422)
+            kompan.poems.remove(poem["id"])  # removed meanwhile on another screen
+            self.assertEqual(api.post("/v1/kompan/rozmowy", json={"wiersz": poem["id"], "cel": "wyslij"}).status_code,
+                             404)
         finally:
             app.state.kompan = old
 
