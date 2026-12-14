@@ -1184,6 +1184,7 @@ class Conversation:
                 record, sending = self._list_answer(chosen), []
             elif self.status != PRZEKAZ:
                 last = self.steps[-1]["ai"]
+                mail = None
                 if last.get("o_osobe") and number == len(shown_options(last)):
                     record, sending = self._list_start(), []
                 else:
@@ -1197,9 +1198,10 @@ class Conversation:
                         self.steps[-1]["szukanie"] = {"zapytanie": lookup["zapytanie"], "wynik": None}
                     elif number <= len(last["opcje"]) and (mail := self._mail_asked(chosen, last["wypowiedz"])):
                         self._open_mail(mail, message)
+                        record, sending = self._text(), []  # usually there since the mail came
+                    if not mail:
+                        self._choose(message)
                         return
-                    self._choose(message)
-                    return
             else:
                 record = self._message_answer(chosen)
                 sending = self.message["wiadomosci"] if self.message and self.message["etap"] == "wynik" else []
@@ -1496,8 +1498,9 @@ class Conversation:
         """The user chose to read it: at once, no question and no AI."""
         waits = message["stan"] in (NEW_MAIL, MAIL_WAITING)
         if waits:
+            # Also "reminded": after Później the AI does not ask about it again in this conversation
             self.kompan.correspondence.update(message["id"], stan=MAIL_WAITING, ogloszona=True, w_rozmowie=True,
-                                              wspomniana_w=self.id)
+                                              wspomniana_w=self.id, przypomniana_w=self.id)
         self.reading = {"etap": "czytaj", "wiadomosc": message["id"], "czesc": 0, "wybor": choice,
                         "tryb": "nowa" if waits else "lista"}
         self.status = CZYTANIE

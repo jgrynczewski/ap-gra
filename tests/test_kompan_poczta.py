@@ -781,6 +781,15 @@ class AskedMailTest(unittest.TestCase):
         self.assertNotIn("Przyszła wiadomość", last)
         self.assertEqual(kompan.correspondence.waiting()[0]["stan"], WAITING)
 
+    def test_after_later_the_ai_does_not_ask_about_it_again(self):
+        kompan, _, _ = self.conversation("Przeczytajmy wiadomość od Mamy", "Nic",
+                                         then=[said("I co dalej?", "Spacer", "Nic", mail=True)])
+        kompan.correspondence.receive(mail())
+        conversation = kompan.new()
+        conversation.answer(1)
+        conversation.answer(texts(conversation.view()["opcje"]).index(LATER) + 1)
+        self.assertEqual((conversation.status, conversation.view()["tekst"]), (PYTANIE, "I co dalej?"))
+
     def test_put_off_and_reminded_already_still_opens(self):
         kompan, _, _ = self.conversation("Przeczytajmy wiadomość od Mamy", "Nic")
         message = kompan.correspondence.receive(mail())
