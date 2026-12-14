@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kompan.poczta import (CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAITING, Checker, Inbox,  # noqa: E402
                            attachments_text, html_text, mail_lines, no_reply, parse, parts, sender_confirmed,
                            strip_quotes, title_of)
-from kompan.rozmowa import CZYTANIE, PRZEKAZ, PYTANIE, SEND, YES  # noqa: E402
+from kompan.rozmowa import CZYTANIE, PRZEKAZ, PYTANIE, SEND, YES, asks_for_mail  # noqa: E402
 from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, FORWARD, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
                              POCZTA, REPLY, ROZMOWA, WRITE, announcement, names_short, pages,
                              postponed_news, reminder)
@@ -732,6 +732,130 @@ class ReplyTest(unittest.TestCase):
         conversation = kompan.new()
         conversation.answer(1)
         self.assertEqual(conversation.view()["tekst"], "Przyszła wiadomość. Pisze Jurek. Przeczytać teraz?")
+
+
+class AskedMailTest(unittest.TestCase):
+    """The user chooses to read a message: the code opens it, the AI does not have to."""
+
+    def test_wording(self):
+        names = ["Tomek", "Adam", "Ciocia Ola", "Karolina"]
+        for option, question, expected in [
+                # taken from real conversations: none of them opened the message
+                ("Przeczytajmy wiadomość od Tomka", "Wiersz zapisany.", (True, "Tomek")),
+                ("Tak, przeczytajmy ją teraz", "Tomek napisał do Ciebie. Przeczytamy teraz jego wiadomość?",
+                 (True, "Tomek")),
+                ("Spróbujmy otworzyć ją jeszcze raz", "Treści wiadomości od Tomka nie widzę.", (True, "Tomek")),
+                ("Wróćmy do wiadomości od Tomka", "Co teraz?", (True, "Tomek")),
+                ("Spróbujmy jeszcze raz od Tomka", "Czeka wiadomość od Adama. Którą chcesz?", (True, "Tomek")),
+                ("Spróbujmy jeszcze raz otworzyć wiadomości", "Co robimy?", (True, "")),
+                ("Przeczytajmy wiadomość od Cioci Oli", "Co robimy?", (True, "Ciocia Ola")),
+                ("Przeczytajmy wiadomość od Karoliny", "Co robimy?", (True, "Karolina")),
+                # not about reading a message now
+                ("Zostawmy ją na później", "Wiadomość od Tomka czeka.", (False, "")),
+                ("Przeczytajmy wiadomość od Tomka później", "Co robimy?", (False, "")),
+                ("Napiszmy do Adama, że wiadomość od Tomka się nie otwiera", "Co robimy?", (False, "")),
+                ("Odpiszmy na wiadomość od Tomka", "Co robimy?", (False, "")),
+                ("Przeczytaj wiadomość jeszcze raz", "Wiadomość do Tomka jest gotowa.", (False, "")),
+                ("Przeczytaj go w całości", "Wiersz gotowy. Potem wiadomość od Tomka?", (False, "")),
+                ("Przeczytajmy wiadomość od Zenka", "Co robimy?", (False, ""))]:
+            self.assertEqual(asks_for_mail(option, question, names), expected, option)
+
+    def conversation(self, *options, then=()):
+        kompan, client, mailbox = setup(said("Co robimy?", *options), *then)
+        return kompan, client, mailbox
+
+    def test_a_new_message_opens_at_once(self):
+        kompan, client, _ = self.conversation("Przeczytajmy wiadomość od Mamy", "Nic",
+                                              then=[said("I co dalej?", "Spacer", "Nic")])
+        kompan.correspondence.receive(mail())
+        conversation = kompan.new()
+        conversation.answer(1)
+        self.assertEqual(conversation.status, CZYTANIE)
+        self.assertIn("Przyjdziesz", conversation.view()["tekst"])
+        self.assertEqual(len(client.calls), 1)  # no AI needed to open it
+        conversation.answer(texts(conversation.view()["opcje"]).index(LATER) + 1)
+        # The question was answered: the conversation goes on, the same one does not come back
+        self.assertEqual((conversation.status, conversation.view()["tekst"]), (PYTANIE, "I co dalej?"))
+        last = client.calls[1]["messages"][-1]["content"][0]["text"]
+        self.assertIn("Wybór: Przeczytajmy wiadomość od Mamy (Wiadomość od: Mama otwarta i pokazana.)", last)
+        self.assertNotIn("Przyszła wiadomość", last)
+        self.assertEqual(kompan.correspondence.waiting()[0]["stan"], WAITING)
+
+    def test_after_later_the_ai_does_not_ask_about_it_again(self):
+        kompan, _, _ = self.conversation("Przeczytajmy wiadomość od Mamy", "Nic",
+                                         then=[said("I co dalej?", "Spacer", "Nic", mail=True)])
+        kompan.correspondence.receive(mail())
+        conversation = kompan.new()
+        conversation.answer(1)
+        conversation.answer(texts(conversation.view()["opcje"]).index(LATER) + 1)
+        self.assertEqual((conversation.status, conversation.view()["tekst"]), (PYTANIE, "I co dalej?"))
+
+    def test_put_off_and_reminded_already_still_opens(self):
+        kompan, _, _ = self.conversation("Przeczytajmy wiadomość od Mamy", "Nic")
+        message = kompan.correspondence.receive(mail())
+        conversation = kompan.new()
+        kompan.correspondence.update(message["id"], stan=WAITING, przypomniana_w=conversation.id,
+                                     wspomniana_w=conversation.id)
+        conversation.answer(1)
+        self.assertIn("Przyjdziesz", conversation.view()["tekst"])
+
+    def test_a_closed_message_opens_and_can_be_answered(self):
+        kompan, client, _ = self.conversation("Przeczytajmy wiadomość od Mamy", "Nic",
+                                              then=[said("Co odpiszesz?", "Przyjdę", "Nie wiem")])
+        message = kompan.correspondence.receive(mail())
+        kompan.correspondence.update(message["id"], stan=CLOSED)
+        conversation = kompan.new()
+        conversation.answer(1)
+        self.assertIn("Przyjdziesz", conversation.view()["tekst"])
+        self.assertEqual(texts(conversation.view()["opcje"]), [WRITE, AGAIN, ENOUGH])
+        conversation.answer(1)
+        self.assertIn("chce odpowiedzieć na wiadomość", client.calls[1]["messages"][-1]["content"][0]["text"])
+
+    def test_enough_keeps_a_closed_message_closed(self):
+        kompan, _, _ = self.conversation("Przeczytajmy wiadomość od Mamy", "Nic", then=[said("Dalej?", "Tak", "Nie")])
+        message = kompan.correspondence.receive(mail())
+        kompan.correspondence.update(message["id"], stan=CLOSED)
+        conversation = kompan.new()
+        conversation.answer(1)
+        conversation.answer(3)  # Wystarczy
+        self.assertEqual(conversation.view()["tekst"], "Dalej?")
+        self.assertEqual(kompan.correspondence.get(message["id"])["stan"], CLOSED)
+
+    def test_from_the_person_chosen_not_the_first_waiting(self):
+        kompan, _, _ = self.conversation("Przeczytajmy wiadomość od Jurka", "Nic")
+        kompan.correspondence.receive(mail())
+        kompan.correspondence.receive(mail(sender="jurek@example.com", name="Jurek", subject="Mecz", body="Gramy?"))
+        conversation = kompan.new()
+        conversation.answer(1)
+        self.assertIn("Gramy?", conversation.view()["tekst"])
+
+    def test_no_reply_after_asking(self):
+        kompan, client, _ = self.conversation("Przeczytajmy wiadomość od Mamy", "Nic", then=[said("Dalej?", "Tak", "Nie")])
+        kompan.correspondence.receive(mail())
+        conversation = kompan.new()
+        conversation.answer(1)
+        conversation.answer(texts(conversation.view()["opcje"]).index(NO_REPLY) + 1)
+        conversation.answer(1)  # Dalej
+        self.assertIn("nie będzie odpowiedzi", client.calls[1]["messages"][-1]["content"][0]["text"])
+        self.assertEqual(kompan.correspondence.waiting(), [])
+
+    def test_nothing_from_that_person_goes_to_the_ai(self):
+        kompan, client, _ = self.conversation("Przeczytajmy wiadomość od Jurka", "Nic", then=[said("Dalej?", "Tak", "Nie")])
+        kompan.correspondence.receive(mail())
+        conversation = kompan.new()
+        conversation.answer(1)
+        self.assertEqual((conversation.status, len(client.calls)), (PYTANIE, 2))
+
+    def test_after_a_restart_in_the_middle_of_reading(self):
+        kompan, _, _ = self.conversation("Przeczytajmy wiadomość od Mamy", "Nic")
+        kompan.correspondence.receive(mail())
+        conversation = kompan.new()
+        conversation.answer(1)
+        again, _ = make(said("Dalej?", "Tak", "Nie"), data=conversation.directory.parent.parent)
+        conversation = again.get(conversation.id)
+        self.assertIn("Przyjdziesz", conversation.view()["tekst"])
+        conversation.answer(texts(conversation.view()["opcje"]).index(LATER) + 1)
+        self.assertEqual(conversation.view()["tekst"], "Dalej?")
 
 
 CC = {"Cc": "Jurek K <jurek@example.com>, Piotr Nowak <piotr@example.org>, kompan@gmail.com, mama@example.com"}
