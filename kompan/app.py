@@ -14,6 +14,7 @@ import re
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -215,8 +216,10 @@ def remove_poem(pid: str) -> dict:
 
 
 class Start(BaseModel):
-    # The "Wiersze" board: "nowy" - NAPISZ WIERSZ; the id of a saved poem - POPRAW Z KOMPANEM
+    # The "Wiersze" board: "nowy" - NAPISZ WIERSZ; the id of a saved poem - POPRAW Z KOMPANEM,
+    # with cel "wyslij" - WYŚLIJ KOMUŚ
     wiersz: str = ""
+    cel: Literal["", "wyslij"] = ""
 
 
 @app.post("/v1/kompan/rozmowy")
@@ -226,7 +229,10 @@ def start(body: Start | None = None) -> dict:
         return kompan.new().view()
     if body.wiersz == "nowy":
         return kompan.new_poem().view()
-    conversation = kompan.fix_poem(body.wiersz)
+    if body.cel == "wyslij":
+        conversation = kompan.send_poem(body.wiersz)
+    else:
+        conversation = kompan.fix_poem(body.wiersz)
     if conversation is None:
         raise NotFound(f"Nie ma wiersza {body.wiersz!r}.")
     return conversation.view()

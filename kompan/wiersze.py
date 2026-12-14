@@ -62,6 +62,38 @@ class Poems:
             os.replace(path, removed / path.name)
             return True
 
+    def known(self, conversation: str, title: str, text: str) -> bool:
+        """Already there (also among the removed ones - a poem removed by the
+        user does not come back): the same title in the same conversation, or
+        the same text anywhere."""
+        removed = self.directory / "usuniete"
+        paths = list(self.directory.glob("*.json")) + list(removed.glob("*.json")) if self.directory.is_dir() else []
+        for path in paths:
+            poem = json.loads(path.read_text(encoding="utf-8"))
+            if (poem.get("rozmowa") == conversation and _same(poem["tytul"], title)) or _same(poem["tekst"], text):
+                return True
+        return False
+
+    def add_old(self, title: str, versions: list[str], date: str, conversation: str) -> dict | None:
+        """An old poem found in a conversation log (tools/import_wierszy.py):
+        the last version is the poem, the earlier ones go to "wersje"; date -
+        the date of the conversation. None - already there (known())."""
+        with self._lock:
+            if not versions or self.known(conversation, title, versions[-1]):
+                return None
+            self.directory.mkdir(parents=True, exist_ok=True)
+            pid = new_id()
+            while (self.directory / f"{pid}.json").exists():
+                pid = new_id()
+            poem = {"id": pid, "tytul": title, "tekst": versions[-1], "utworzono": date, "zmieniono": date,
+                    "wersje": [{"tekst": text, "data": date} for text in versions[:-1]],
+                    "rozmowa": conversation, "opublikowany": False, "import": True}
+            path = self._path(pid)
+            partial = path.with_name(path.name + ".part")
+            partial.write_text(json.dumps(poem, ensure_ascii=False, indent=2), encoding="utf-8")
+            partial.replace(path)
+            return poem
+
     def save(self, title: str, text: str, conversation: str, fixing: str = "") -> tuple[dict, bool]:
         """(the poem, True if it is a new version of one saved before).
         fixing - the id of the poem the conversation was started to fix."""
