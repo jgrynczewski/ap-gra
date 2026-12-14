@@ -1,0 +1,23 @@
+name: Merged
+# After a change lands on main (Merge button or the night loop), tells ablelab-plany
+# to settle merged PRs right away (its scalenia.yml). #71
+# BOT_TOKEN: token with Contents: write on jgrynczewski/ablelab-plany; without it the job skips.
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Signal ablelab-plany
+        env:
+          GH_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::No BOT_TOKEN secret, skipping."
+            exit 0
+          fi
+          gh api repos/jgrynczewski/ablelab-plany/dispatches -f event_type=scalono
