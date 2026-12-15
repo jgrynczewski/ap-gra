@@ -537,6 +537,10 @@ class Correspondence:
         """Received, not answered and not closed - oldest first."""
         return [m for m in self._all() if m["kierunek"] == FROM and m["stan"] in (NEW, WAITING)]
 
+    def received(self) -> list[dict]:
+        """Every message from someone, also answered and closed - oldest first."""
+        return [m for m in self._all() if m["kierunek"] == FROM]
+
     def new(self) -> list[dict]:
         return [m for m in self._all() if m["kierunek"] == FROM and m["stan"] == NEW]
 
