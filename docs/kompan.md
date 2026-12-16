@@ -149,6 +149,14 @@ Szczegóły przyjęte przy kodzie (2026-11-14, do zmiany po testach K7-K8):
 
 **Pomoc techniczna zawsze na liście** (2026-11-23): „Pomoc AbleLab” (`ablelab.contact@gmail.com`) jest dopisywana każdemu użytkownikowi, także bez `osoby.json`. Wpis w pliku z tym samym adresem albo imieniem wygrywa (własny opis, inne imię). Inny adres - `AP_KOMPAN_POMOC` w `.env.kompan`; pusty - bez domyślnej pomocy.
 
+### Najpierw ludzie, potem wiersze (2026-12-16)
+
+Kompan za często proponował wiersze: notatki i streszczenie były ich pełne, więc sam się w tym utwierdzał.
+
+- Przy każdym pytaniu AI dostaje „Stan poczty (pewne)”: wiadomości bez odpowiedzi, te z pytaniem pierwsze (`Kompan.mail_for_ai`). Dopóki coś czeka, nie proponuje wierszy; potem najwyżej raz w rozmowie. Kafel „Wiersze” działa bez zmian.
+- Odpowiedź na część pytań nie zamyka wiadomości. AI podaje pytania, które zostały (`przekaz.unanswered`), kod zapisuje je przy wiadomości (`open_questions`) i zostawia ją jako czekającą. Zamyka ją list z kompletem odpowiedzi albo „Nie odpowiadam”.
+- Notatek „Napisaliśmy razem wiersz...” AI nie dostaje (`notatki.POEM_LOG`), a streszczenie nie wymienia wierszy.
+
 ### Wiersze (2026-12-05, zgłoszenie ablelab-plany#33, etap 1)
 
 Skończony wiersz zostaje zapisany jak skończona gra, żeby można było do niego wrócić. Pierwsza umiejętność Kompana (`ablelab-plany/watki/kompan-umiejetnosci.md`).

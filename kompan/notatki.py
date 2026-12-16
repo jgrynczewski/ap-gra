@@ -11,6 +11,7 @@ separate: written by hand and only read here.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import threading
 from datetime import datetime, timedelta, timezone
@@ -29,6 +30,11 @@ REJECTED_KEEP = 20
 USER, GUESS = "uzytkownik", "przypuszczenie"
 
 ZONE = ZoneInfo("Europe/Warsaw")
+
+# "Napisaliśmy razem wiersz „...”": a log of poems, not something about the user. The
+# poems are kept apart (kompan/wiersze.py); dozens of such notes made the AI propose
+# the next poem all the time. They stay in the file, the AI does not get them
+POEM_LOG = re.compile(r"^(?:Napisaliśmy|Zaczęliśmy|Piszemy|Skończyliśmy|Wysłałeś|Wysłałaś)\b.*\bwiersz", re.I)
 
 
 def day(iso: str) -> str:
@@ -106,6 +112,8 @@ class Notes:
             data = self._load()
         lines = []
         for e in data["wpisy"]:
+            if POEM_LOG.search(e["tekst"]):
+                continue
             saved = day(e.get("czas", ""))
             lines.append(f"- {saved + ': ' if saved else ''}{e['tekst']}"
                          + (" (przypuszczenie)" if e["skad"] == GUESS and not e["potwierdzony"] else "")

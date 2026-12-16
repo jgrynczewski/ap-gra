@@ -55,7 +55,8 @@ def said(text, *options, title="Mecz", notes=(), review=False, message=None, mai
             "zapamietaj": [{"tekst": t, "skad": s} for t, s in notes], "pora_na_przeglad": review,
             "nieaktualne": [{"id": i, "zamiast": z} for i, z in closed],
             "pora_na_wiadomosc": mail, "przekaz": {"pytanie": ask, "powitanie": greeting, "tresc": body,
-                                                     "temat": subject, "dla": list(names), "wiersz": poem},
+                                                     "temat": subject, "dla": list(names), "wiersz": poem,
+                                                     "unanswered": []},
             "wiersz": dict(zip(("tytul", "tekst"), save or ("", ""))),
             "szukaj": {"opcja": search[0], "zapytanie": search[1]}, "o_osobe": person, "podsumowanie": summary}
 

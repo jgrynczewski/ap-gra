@@ -1059,6 +1059,81 @@ def bounce_mail(original_id, status="5.7.1", action="failed", recipient="tomek@u
             f"{headers}--B--\n").encode()
 
 
+class MailFirstTest(unittest.TestCase):
+    """What people write goes before poems: the AI gets the waiting messages with every question."""
+
+    def test_waiting_messages_with_questions_first(self):
+        kompan, _, _ = setup()
+        self.assertIn("żadna wiadomość nie czeka", kompan.mail_for_ai())
+        kompan.correspondence.receive(mail(sender="jurek@example.com", name="Jurek", subject="Zdjęcia", body="Dzięki!"))
+        asked = kompan.correspondence.receive(mail(subject="Obiad", body="Przyjdziesz w niedzielę?"))
+        kompan.correspondence.receive(mail(sender="no-reply@example.com", name="Sklep", subject="Oferta", body="Kupisz?"))
+        kompan.correspondence.update(asked["id"], stan=WAITING)
+        lines = kompan.mail_for_ai().splitlines()
+        self.assertEqual(len(lines), 3)  # nobody answers the shop
+        self.assertIn("Mama", lines[1])
+        self.assertIn("jest w niej pytanie, odłożona na później", lines[1])
+        self.assertIn("Jurek", lines[2])
+        self.assertNotIn("pytanie", lines[2])
+        for message in kompan.correspondence.waiting():
+            kompan.correspondence.update(message["id"], stan=CLOSED)
+        self.assertIn("żadna wiadomość nie czeka", kompan.mail_for_ai())
+
+    def test_the_text_after_a_letter_is_not_about_sending_it(self):
+        letter = ("Odpisać tak?", "Przyjdę.", ["Mama"])
+        wrong = said("Układam list do Mamy. Wysłać go?", "Wyślij", "Popraw", message=letter)
+        kompan, _, _ = setup(said("Co odpowiesz?", "Przyjdę", "Nie"), wrong,
+                             said("Czeka jeszcze Ola.", "Przeczytajmy", "Później", message=letter))
+        conversation = kompan.reply(kompan.correspondence.receive(mail()))
+        conversation.answer(1)
+        self.assertEqual(conversation.view()["status"], PRZEKAZ)
+        self.assertEqual(conversation.steps[-1]["ai"]["wypowiedz"], "Czeka jeszcze Ola.")
+
+    def test_names_the_ai_inflects(self):
+        # "Przeczytajmy wiadomość od Asi" did not open the message from Asia
+        names = ["Asia", "Maja", "Marius Nowak", "Piotr"]
+        for said_name, name in (("Asi", "Asia"), ("Mai", "Maja"), ("Mariusza", "Marius Nowak"), ("Mariusa", "Marius Nowak"),
+                                ("Piotra", "Piotr")):
+            self.assertEqual(asks_for_mail(f"Przeczytajmy wiadomość od {said_name}", "Co teraz?", names), (True, name))
+        self.assertFalse(asks_for_mail("Przeczytajmy wiadomość od Piotrowskiego", "Co teraz?", names)[0])
+
+    def test_a_message_answered_in_part_still_waits(self):
+        first, second = said("Dobrze.", "OK", "Dalej"), said("Dobrze.", "OK", "Dalej")
+        for answer, text, left in ((first, "Przyjdę w niedzielę.", ["Co ugotować?"]), (second, "Zupę.", [])):
+            answer["przekaz"] = {"pytanie": "Odpisać tak?", "powitanie": "", "tresc": text, "temat": "",
+                                 "dla": ["Mama"], "wiersz": False, "unanswered": left}
+        kompan, client, mailbox = setup(said("Co odpowiesz?", "Przyjdę", "Nie"), first,
+                                        said("Co ugotować?", "Zupę", "Nic"), second)
+        message = kompan.correspondence.receive(mail(body="Przyjdziesz w niedzielę? Co ugotować?"))
+        conversation = kompan.reply(message)
+        conversation.answer(1)
+        conversation.answer(1)  # Wyślij
+        saved = kompan.correspondence.get(message["id"])
+        self.assertEqual((saved["stan"], saved["open_questions"]), (WAITING, ["Co ugotować?"]))
+        self.assertIn("zostały pytania: Co ugotować?", kompan.mail_for_ai())
+        self.assertIn("Bez odpowiedzi zostały pytania: Co ugotować?",
+                      kompan.reply_opening(saved, kompan.reply_context(saved)))
+        conversation.answer(1)  # Dalej after the result
+        conversation.answer(1)
+        self.assertIn("zostały pytania bez odpowiedzi: Co ugotować?", str(client.calls[2]["messages"]))
+        conversation.answer(1)  # the second letter: in the same topic, nothing left
+        conversation.answer(1)
+        self.assertEqual([m[1] for m in mailbox.mails], ["Re: Obiad", "Re: Obiad"])
+        self.assertEqual(kompan.correspondence.get(message["id"])["stan"], CLOSED)
+        self.assertIn("żadna wiadomość nie czeka", kompan.mail_for_ai())
+
+    def test_the_log_of_poems_is_not_given_to_the_ai(self):
+        kompan, _, _ = setup()
+        kompan.notes.add([{"tekst": t, "skad": "uzytkownik"} for t in (
+            "Napisaliśmy razem wiersz „Kot” o kocie.", "Wysłałeś Jurkowi wiersz „Kot”.",
+            "Jurek chwali Twoje wiersze.", "Lubisz Turnaua.")], "r1")
+        text = kompan.notes.for_ai()
+        self.assertNotIn("„Kot”", text)
+        self.assertIn("Jurek chwali", text)
+        self.assertIn("Turnaua", text)
+        self.assertEqual(len(kompan.notes.entries()), 4)  # they stay in the file
+
+
 class BounceTest(unittest.TestCase):
     RECIPIENT = {"imie": "Tomek", "email": "tomek@uczelnia.example"}
 
