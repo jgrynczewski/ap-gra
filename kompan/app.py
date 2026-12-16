@@ -27,6 +27,7 @@ from tools import liczniki
 from .notatki import GUESS
 from .rozmowa import INTERFACE, RETURN_LABEL, ConversationError, Conversation, Kompan
 from .poczta import Inbox, writer
+from .wiersze import studio_export
 from .skrzynka import MAIL_BUTTON, POCZTA, ROZMOWA, announcement, postponed_news
 from .wiadomosci import Gmail
 
@@ -205,6 +206,16 @@ def poem(pid: str) -> dict:
     if found is None:
         raise NotFound(f"Nie ma wiersza {pid!r}.")
     return found
+
+
+@app.get("/v1/kompan/wiersze/{pid}/studio")
+def poem_for_studio(pid: str) -> dict:
+    """A poem ready for AbleLab Studio: title, text and the narrator's mp3 (base64).
+    AP sends it to Wicero itself - nothing goes out from here."""
+    found = app.state.kompan.poems.get(pid)
+    if found is None:
+        raise NotFound(f"Nie ma wiersza {pid!r}.")
+    return studio_export(found, app.state.kompan.narrator)
 
 
 @app.post("/v1/kompan/wiersze/{pid}/usun")

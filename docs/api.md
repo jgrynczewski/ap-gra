@@ -145,6 +145,7 @@ Osobna usługa z tego samego obrazu ([`kompan.md`](kompan.md)), z własnym klucz
 | `POST /v1/kompan/notatki/<id>/usun` | - | „To nieprawda, usuń”: lista jak wyżej; nieznany wpis → 404 |
 | `GET /v1/kompan/wiersze` | - | zapisane wiersze od najnowszego: `{"wiersze": [{"id", "tytul", "utworzono", "zmieniono", "wersje"}]}` (`wersje`: liczba poprzednich wersji) |
 | `GET /v1/kompan/wiersze/<id>` | - | cały wiersz: `{"id", "tytul", "tekst", "utworzono", "zmieniono", "wersje", "rozmowa", "opublikowany"}`; nieznany → 404 |
+| `GET /v1/kompan/wiersze/<id>/studio` | - | wiersz gotowy do publikacji w AbleLab Studio (ablelab-plany#61): `{"source", "title", "text", "audio"}` - `text` z jedną pustą linią między zwrotkami, `audio` - lektor (tytuł, potem wiersz, głos Kompana) jako mp3 w base64, `null` bez Pipera; nagranie trzymane w `dane-kompan/nagrania/`. Niczego nie wysyła - do Wicero wysyła AP; nieznany → 404 |
 | `POST /v1/kompan/poczta/start` | `{"tryb": "nowe" \| "lista"}` | WIADOMOŚCI: czekające po kolei albo lista osób. Widok jak rozmowy, `status` `poczta` (same `opcje`, `stale` puste); `koniec` - powrót na ekran wejścia (`tekst` do powiedzenia albo `""`) |
 | `POST /v1/kompan/poczta/odpowiedz` | `{"opcja": n}` | Wybór w WIADOMOŚCIACH; po ODPOWIEDZ / ODPISZ Z KOMPANEM - widok nowej rozmowy (odpowiedź do autora); skrzynka zamknięta → 409 |
 | `POST /v1/kompan/poczta/wroc` | - | WRÓĆ w WIADOMOŚCIACH: poziom wyżej |

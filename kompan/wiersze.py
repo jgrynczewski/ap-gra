@@ -10,6 +10,7 @@ wiersze/usuniete/ - nothing is lost, it can be brought back by hand.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -24,6 +25,39 @@ POEM_ID = re.compile(r"[0-9a-z-]+")
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()  # microseconds: the order of poems saved in one second
+
+
+def stanzas(text: str) -> str:
+    """The text for AbleLab Studio: lines without trailing spaces, exactly one
+    empty line between stanzas, nothing around."""
+    lines = [line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
+
+
+def spoken_poem(title: str, text: str) -> str:
+    """What the narrator reads: the title, then the poem."""
+    title = title.strip()
+    return f"{title}{'' if title[-1:] in '.!?…' else '.'}\n\n{text}" if title else text
+
+
+def studio_export(poem: dict, narrator=None) -> dict:
+    """A poem ready to publish in AbleLab Studio (ablelab-plany #61, #114) - the
+    body AP sends to Wicero as it is: {"source", "title", "text", "audio"}
+    ("audio" - the narrator reading it, mp3 in base64; None without Piper).
+    Nothing goes out from here."""
+    text = stanzas(poem["tekst"])
+    audio = None
+    if narrator is not None:
+        from tools.web import mp3  # lameenc only when there is a narrator
+
+        wav = narrator.recording(spoken_poem(poem["tytul"], text))
+        path = wav.with_suffix(".mp3")
+        if not path.exists():  # the same text - the same recording (cache by the text)
+            partial = path.with_suffix(".mp3.part")
+            mp3(wav, partial)
+            partial.replace(path)
+        audio = base64.b64encode(path.read_bytes()).decode("ascii")
+    return {"source": poem["id"], "title": poem["tytul"].strip(), "text": text, "audio": audio}
 
 
 def _same(a: str, b: str) -> bool:
