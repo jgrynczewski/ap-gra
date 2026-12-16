@@ -79,6 +79,23 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(strip_quotes("Jasne\n\nOd: Kompan\nWysłano: niedziela\nTemat: x\n\ntreść"), "Jasne")
         self.assertEqual(strip_quotes("Odpowiedź\n> cytat\n> cytat"), "Odpowiedź")
 
+    def test_answer_below_the_quote(self):
+        # The mail looked empty: the text was dropped together with the quote above it
+        header = "wt., 15 gru 2026 o 22:39 Kompan <k@gmail.com> napisał(a):"
+        self.assertEqual(strip_quotes(f"{header}\n\n> Mam wiersz.\n>\n>\n\n\nFajny wiersz.\n\nCo słychać?\n"),
+                         "Fajny wiersz.\n\nCo słychać?")
+        self.assertEqual(strip_quotes(f"Hej\n\n{header}\n> Pierwsze?\n\nTak.\n\n> Drugie?\n\nNie.\n-- \nJan"),
+                         "Hej\n\nTak.\n\nNie.")
+        self.assertEqual(strip_quotes(f"Tak!\n\n{header}\n> x\n> pon., 14 gru 2026 o 10:00 Jan <j@x.pl> "
+                                      "napisał(a):\n>> y"), "Tak!")
+        html = (f'<div dir="ltr"><br><div class="gmail_quote"><div class="gmail_attr">'
+                f'{header.replace("<", "&lt;").replace(">", "&gt;")}<br></div>'
+                '<blockquote class="gmail_quote">Mam wiersz.<br></blockquote><div>Fajny wiersz.</div></div></div>')
+        read = parse(mail(body=f"{header}\n\n> Mam wiersz.\n\nFajny wiersz.\n"))
+        self.assertEqual((read["tresc"], [h["tresc"] for h in read["historia"]]), ("Fajny wiersz.", ["Mam wiersz."]))
+        only_html = f"From: Jan <j@x.pl>\nSubject: x\nContent-Type: text/html; charset=utf-8\n\n{html}"
+        self.assertEqual(parse(only_html.encode("utf-8"))["tresc"], "Fajny wiersz.")
+
     def test_gmail_quote_without_w_dniu(self):
         # Gmail's own formats: a weekday first, "napisał:" at the end or on the next line
         self.assertEqual(strip_quotes("Dobrze.\n\nczw., 26 lis 2026, 23:37 użytkownik Kompan <k@gmail.com>\n"
