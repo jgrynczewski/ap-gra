@@ -18,8 +18,9 @@ from kompan.poczta import (CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAI
                            sender_confirmed, strip_quotes, title_of)
 from kompan.rozmowa import CZYTANIE, PRZEKAZ, PYTANIE, SEND, YES, asks_for_mail  # noqa: E402
 from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, FORWARD, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
-                             POCZTA, REPLY, ROZMOWA, WRITE, announcement, names_short, pages,
+                             POCZTA, REPLY, ROZMOWA, WRITE, announcement, entry_news, names_short, pages,
                              postponed_news, reminder)
+from kompan.poczta import names_and  # noqa: E402
 from test_kompan import Mailbox, make, said, texts  # noqa: E402
 
 try:
@@ -415,6 +416,149 @@ class ThreadTest(unittest.TestCase):
         kompan.correspondence.update(first["id"], czas="2026-01-01T10:00:00+00:00")
         reply = kompan.correspondence.receive(mail(subject="Re: Wyjazd w sobotę", body="Tak."))
         self.assertNotEqual(reply["temat_id"], first["temat_id"])
+
+
+class GroupTest(unittest.TestCase):
+    """ablelab-plany #89, stage 2: a conversation of many people - one entry, one
+    announcement, read in order with names, with what came before the user was added."""
+
+    ROOT = {"In-Reply-To": "<root@example.com>", "References": "<root@example.com>"}
+    QUOTE = "\n\nW dniu pt., 11 gru 2026 o 20:00 Ania <ania@example.com> napisał(a):\n> Może wyjazd w sobotę?\n"
+
+    def thread(self):
+        """Tomek answers Ania's mail (never sent to Kompan), Mama answers Tomek."""
+        kompan, client, mailbox = setup()
+        correspondence = kompan.correspondence
+        tomek = correspondence.receive(mail(
+            sender="tomek@example.com", name="Tomek", subject="Re: wyjazd", auth="", body="Jadę!" + self.QUOTE,
+            message_id="<t1@example.com>", headers={"Cc": "Ania <ania@example.com>", **self.ROOT}))
+        mama = correspondence.receive(mail(
+            subject="Re: wyjazd", body="Ja też.", message_id="<m1@example.com>",
+            headers={"Cc": "Tomek <tomek@example.com>, Ania <ania@example.com>",
+                     "In-Reply-To": "<t1@example.com>", "References": "<root@example.com> <t1@example.com>"}))
+        return kompan, tomek, mama
+
+    def read_all(self, view, box):
+        seen = [view["tekst"]]
+        while view["opcje"] == [NEXT]:
+            view = box.answer(1)
+            seen.append(view["tekst"])
+        return "\n".join(seen), view
+
+    def test_names(self):
+        self.assertEqual([names_and(n) for n in (["A"], ["A", "B"], ["A", "B", "C"], ["A", "B", "C", "D"])],
+                         ["A", "A i B", "A, B i C", "A, B i 2 inne osoby"])
+
+    def test_one_entry_in_the_list(self):
+        kompan, tomek, _ = self.thread()
+        self.assertEqual(kompan.correspondence.group(tomek["temat_id"]), ["Tomek", "Mama", "Ania"])
+        entries = kompan.correspondence.people_list()
+        self.assertEqual([(e["osoba"], e["nowe"]) for e in entries], [("Tomek, Mama i Ania", 2)])
+        self.assertEqual(kompan.correspondence.topics("Mama"), [])  # not repeated at each person
+
+    def test_one_announcement(self):
+        kompan, tomek, _ = self.thread()
+        correspondence = kompan.correspondence
+        self.assertEqual(correspondence.announcements(False), [
+            f"Rozmowa: {tomek['temat']}. Piszą: Tomek, Mama i Ania. Nowe wiadomości: 2. Przeczytasz ją w Kompanie."])
+        self.assertEqual(correspondence.announcements(False), [])
+        # Another one while the conversation is not read: no second announcement
+        correspondence.receive(mail(sender="jurek@example.com", name="Jurek", subject="Re: wyjazd", body="I ja.",
+                                    auth=GOOD.replace("mama", "jurek"),
+                                    headers={"In-Reply-To": "<m1@example.com>", "References": "<root@example.com>"}))
+        self.assertEqual(correspondence.announcements(False), [])
+        self.assertEqual(entry_news(correspondence, correspondence.new()),
+                         f"Rozmowa: {tomek['temat']}. Piszą: Tomek, Mama i 2 inne osoby. Nowe wiadomości: 3.")
+
+    def test_read_in_order_with_the_history(self):
+        kompan, tomek, mama = self.thread()
+        box = kompan.mailbox
+        view = box.start("nowe")
+        self.assertTrue(view["tekst"].startswith(
+            f"Rozmowa: {tomek['temat']}. Piszą: Tomek, Mama i Ania. Zanim Cię dołączono:\n\n"
+            "Ania, 11.12, 20:00: Może wyjazd w sobotę?"), view["tekst"])
+        text, view = self.read_all(view, box)
+        self.assertRegex(text, r"(?s)Pisze Tomek, [\d.:, ]+\.\n\nJadę!.*Pisze Mama, [\d.:, ]+\.\n\nJa też\.")
+        self.assertNotIn("Temat:", text)
+        self.assertEqual(view["opcje"], [REPLY, AGAIN, LATER, NO_REPLY])
+        view = box.answer(3)  # Później - both messages were one item
+        self.assertEqual((view["status"], view["tekst"]), (KONIEC, ALL_READ))
+        self.assertEqual({m["stan"] for m in kompan.correspondence.received()}, {WAITING})
+
+    def test_no_reply_closes_the_conversation(self):
+        kompan, _, _ = self.thread()
+        box = kompan.mailbox
+        _, view = self.read_all(box.start("nowe"), box)
+        view = box.answer(4)  # Nie odpowiadam
+        self.assertEqual(view["tekst"], "Dobrze. Gdyby jednak trzeba było odpowiedzieć, znajdziesz ją w "
+                                        "Wiadomościach, u: Tomek, Mama i Ania.")
+        self.assertEqual({m["stan"] for m in kompan.correspondence.received()}, {CLOSED})
+
+    def test_from_the_list(self):
+        kompan, _, _ = self.thread()
+        box = kompan.mailbox
+        box.start("lista")
+        view = box.answer(1)  # Tomek, Mama i Ania (nowa)
+        self.assertIn("Zanim Cię dołączono:", view["tekst"])
+        _, view = self.read_all(view, box)
+        self.assertEqual(view["opcje"], [WRITE, AGAIN, ENOUGH])
+        self.assertEqual(box.back()["opcje"][0], "Tomek, Mama i Ania (nowa)")  # waits for an answer
+
+    def test_reply_goes_to_everybody_in_it(self):
+        kompan, tomek, mama = self.thread()
+        context = kompan.reply_context(mama)
+        self.assertTrue(context["grupa"])
+        self.assertEqual((context["osoba"], [o["imie"] for o in context["inni"]]), ("Mama", ["Tomek", "Ania"]))
+        opening = kompan.reply_opening(mama, context)
+        self.assertIn("Cała rozmowa po kolei", opening)
+        self.assertLess(opening.index("Może wyjazd"), opening.index("Jadę!"))
+        self.assertLess(opening.index("Jadę!"), opening.index("Ja też."))
+
+    def test_known_history_is_not_shown_again(self):
+        kompan, _, _ = setup()
+        correspondence = kompan.correspondence
+        root = correspondence.receive(mail(subject="Wyjazd", body="Może wyjazd w sobotę?",
+                                           message_id="<root@example.com>"))
+        answer = correspondence.receive(mail(
+            sender="tomek@example.com", name="Tomek", subject="Re: Wyjazd", auth="",
+            body="Jadę!\n\nW dniu niedz., 15 lis 2026 o 18:40 Mama <mama@example.com> napisał(a):\n"
+                 "> Może wyjazd w sobotę?\n", headers=self.ROOT))
+        self.assertEqual(answer["temat_id"], root["temat_id"])
+        self.assertEqual(correspondence.group(root["temat_id"]), ["Mama", "Tomek"])
+        self.assertEqual(correspondence.missing_history(root["temat_id"]), [])
+        view = kompan.mailbox.start("nowe")
+        self.assertTrue(view["tekst"].startswith("Rozmowa: Wyjazd. Piszą: Mama i Tomek. Pisze Mama"), view["tekst"])
+
+    def test_read_from_a_conversation_with_kompan(self):
+        """"Przeczytać teraz?" in a conversation: the whole conversation of many people."""
+        kompan, _, _ = setup(said("Jak minął dzień?", "Dobrze", "Źle"),
+                             said("A co jutro?", "Nic", "Spacer", mail=True))
+        correspondence = kompan.correspondence
+        tomek = correspondence.receive(mail(
+            sender="tomek@example.com", name="Tomek", subject="Re: wyjazd", auth="", body="Jadę!" + self.QUOTE,
+            message_id="<t1@example.com>", headers=self.ROOT))
+        correspondence.receive(mail(subject="Re: wyjazd", body="Ja też.", headers={
+            "In-Reply-To": "<t1@example.com>", "References": "<root@example.com> <t1@example.com>"}))
+        conversation = kompan.new()
+        conversation.answer(1)
+        conversation.answer(1)  # Tak
+        view = conversation.view()
+        self.assertIn("Zanim Cię dołączono:", view["tekst"])
+        seen = [view["tekst"]]
+        while texts(view["opcje"]) == [NEXT]:
+            conversation.answer(1)
+            view = conversation.view()
+            seen.append(view["tekst"])
+        self.assertIn("Ja też.", "\n".join(seen))
+        conversation.answer(texts(view["opcje"]).index(NO_REPLY) + 1)
+        self.assertEqual({m["stan"] for m in correspondence.thread(tomek["temat_id"])}, {CLOSED})
+
+    def test_one_person_to_many_stays_as_it_was(self):
+        kompan, _, _ = setup()
+        message = kompan.correspondence.receive(mail(headers=CC))
+        self.assertEqual(kompan.correspondence.group(message["temat_id"]), [])
+        self.assertEqual(kompan.correspondence.announcements(False),
+                         ["Masz nową wiadomość. Pisze Mama. Przeczytasz ją w Kompanie."])
 
 
 class InboxTest(unittest.TestCase):
