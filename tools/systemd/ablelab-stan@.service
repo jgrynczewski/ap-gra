@@ -1,0 +1,12 @@
+# The state of this AP computer for the alarm (tools/stan.py, ablelab-plany #105).
+# %i - the user whose home has ap-gra and ~/.ablelab/stan.conf. Started by the timer.
+[Unit]
+Description=AbleLab: stan komputera dla alarmu
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=%i
+ExecStart=/usr/bin/python3 /home/%i/ap-gra/tools/stan.py
+TimeoutStartSec=120
