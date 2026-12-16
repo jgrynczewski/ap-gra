@@ -821,6 +821,11 @@ class Correspondence:
             if message["kierunek"] == FROM and not message.get("zwrot"):
                 found.setdefault(message["email"].lower(), message["osoba"])
                 writers += [message["osoba"], message.get("from_name")]
+        # One writer and nobody else in To / Cc: an ordinary exchange. Its quotes may name the
+        # user in another way ("Radosław"), the writer's second address or the author of a
+        # forwarded mail - none of them takes part in it
+        if len(found) < 2 and not any(m.get("inni") for m in messages):
+            return list(found.items())
         for message in messages:
             for entry in message.get("historia") or []:
                 key = (entry.get("adres") or entry.get("kto") or "").lower()

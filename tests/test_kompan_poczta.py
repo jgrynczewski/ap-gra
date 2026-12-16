@@ -569,6 +569,17 @@ class GroupTest(unittest.TestCase):
         self.assertEqual([e["osoba"] for e in correspondence.people_list()], ["Mama"])
         self.assertEqual(correspondence.missing_history(first["temat_id"]), [])
 
+    def test_quotes_alone_do_not_make_a_conversation_of_many(self):
+        """One writer, nobody in To / Cc: the user under another name, the
+        writer's second address or a forwarded mail in the quote change nothing."""
+        for sender in ("Radosław Kowalski", "Kompan", "Mama <druga@example.com>", "Biuro <biuro@example.com>"):
+            kompan, _, _ = setup()
+            message = kompan.correspondence.receive(mail(
+                subject="Re: Obiad", body=f"Tak.\n\n________________________________\nOd: {sender}\n"
+                "Wysłano: niedziela, 15 listopada 2026 18:40\nTemat: Obiad\n\nBędziesz?\n"))
+            self.assertEqual(kompan.correspondence.group(message["temat_id"]), [], sender)
+            self.assertEqual([e["osoba"] for e in kompan.correspondence.people_list()], ["Mama"], sender)
+
     def test_one_person_to_many_stays_as_it_was(self):
         kompan, _, _ = setup()
         message = kompan.correspondence.receive(mail(headers=CC))
