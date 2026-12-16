@@ -698,7 +698,10 @@ class Correspondence:
                        "czas_nadania": mail["czas"],
                        # For the thread of many people (ablelab-plany #89): every reference, and the
                        # earlier messages from the quote (also those that never came to Kompan)
-                       "odnosniki": list(dict.fromkeys(mail["odnosniki"])), "historia": mail["historia"]}
+                       "odnosniki": list(dict.fromkeys(mail["odnosniki"])), "historia": mail["historia"],
+                       # The name from the From header: a quote without an address names the
+                       # writer this way ("Anna Kowalska"), not as on the list ("Mama")
+                       "from_name": mail["nazwa"]}
             if parent and parent["kierunek"] == TO:
                 # What the user wrote, to remind it before the reply (the screens are recorded now)
                 message["odpowiedz_na"] = {"czas": parent["czas"], "tresc": parent["tresc"]}
@@ -813,17 +816,18 @@ class Correspondence:
         the received messages, then the authors from the quotes (named as in
         the quote - never confirmed, like someone outside the list)."""
         found: dict[str, str] = {}
+        writers = []
         for message in messages:
             if message["kierunek"] == FROM and not message.get("zwrot"):
                 found.setdefault(message["email"].lower(), message["osoba"])
-        writers = list(found.values())
+                writers += [message["osoba"], message.get("from_name")]
         for message in messages:
             for entry in message.get("historia") or []:
                 key = (entry.get("adres") or entry.get("kto") or "").lower()
                 if not key or key == self.own or key in found or self._is_user(entry):
                     continue
-                # Without an address only a name that is not one of the writers
-                # ("Tomek Nowak" in an Outlook quote is "Tomek" from the list)
+                # Without an address only a name that is not one of the writers ("Tomek Nowak"
+                # in an Outlook quote is "Tomek" from the list, or the name from their From)
                 if not entry.get("adres") and any(_same_name(entry.get("kto"), w) for w in writers):
                     continue
                 found[key] = self._outside_name(entry.get("kto") or "", entry.get("adres") or "")
@@ -862,8 +866,8 @@ class Correspondence:
         if message["kierunek"] == TO:
             same_author = entry.get("adres") == self.own or self._is_user(entry)
         else:
-            same_author = (entry.get("adres") or "") == message["email"].lower() or _same_name(
-                entry.get("kto"), message["osoba"])
+            same_author = (entry.get("adres") or "") == message["email"].lower() or any(
+                _same_name(entry.get("kto"), name) for name in (message["osoba"], message.get("from_name")))
         if not same_author:
             return False
         start = " ".join((entry.get("tresc") or "").split())[:HISTORY_SAME_START].lower()

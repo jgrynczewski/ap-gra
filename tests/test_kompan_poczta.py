@@ -553,6 +553,22 @@ class GroupTest(unittest.TestCase):
         conversation.answer(texts(view["opcje"]).index(NO_REPLY) + 1)
         self.assertEqual({m["stan"] for m in correspondence.thread(tomek["temat_id"])}, {CLOSED})
 
+    def test_a_quote_without_an_address_by_the_name_from_the_header(self):
+        """Outlook quotes "Od: Anna Kowalska" - the same person as "Mama" on the list."""
+        kompan, _, _ = setup()
+        correspondence = kompan.correspondence
+        first = correspondence.receive(mail(name="Anna Kowalska", subject="Obiad", body="Przyjdziesz?",
+                                            message_id="<o1@example.com>"))
+        second = correspondence.receive(mail(
+            name="Anna Kowalska", subject="Re: Obiad", message_id="<o2@example.com>",
+            body="Czekam na odpowiedź.\n\n________________________________\nOd: Anna Kowalska\n"
+                 "Wysłano: niedziela, 15 listopada 2026 17:40\nTemat: Obiad\n\nPrzyjdziesz?\n",
+            headers={"In-Reply-To": "<o1@example.com>", "References": "<o1@example.com>"}))
+        self.assertEqual(second["temat_id"], first["temat_id"])
+        self.assertEqual(correspondence.group(first["temat_id"]), [])
+        self.assertEqual([e["osoba"] for e in correspondence.people_list()], ["Mama"])
+        self.assertEqual(correspondence.missing_history(first["temat_id"]), [])
+
     def test_one_person_to_many_stays_as_it_was(self):
         kompan, _, _ = setup()
         message = kompan.correspondence.receive(mail(headers=CC))
