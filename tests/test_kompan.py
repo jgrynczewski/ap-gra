@@ -1,7 +1,9 @@
 """Kompan (kompan/) with a fake AI - no internet, no key, no cost. The AI work
 runs synchronously, so a test reads the state right after an answer."""
 
+import contextlib
 import email.utils
+import io
 import json
 import os
 import sys
@@ -1195,6 +1197,13 @@ class WavNarrator:
         return path
 
 
+class BrokenNarrator:
+    """Piper that fails (no model, a killed process)."""
+
+    def recording(self, text):
+        raise RuntimeError("piper: no model")
+
+
 class StudioPoemTest(unittest.TestCase):
     """ablelab-plany #114: a poem ready to publish in AbleLab Studio."""
 
@@ -1206,6 +1215,7 @@ class StudioPoemTest(unittest.TestCase):
         self.assertEqual(spoken_poem("Ulewa", "Deszcz."), "Ulewa.\n\nDeszcz.")
         self.assertEqual(spoken_poem("Czy pada?", "Deszcz."), "Czy pada?\n\nDeszcz.")
         self.assertEqual(spoken_poem(" ", "Deszcz."), "Deszcz.")
+        self.assertEqual(spoken_poem(" Letnia\n  ulewa ", "Deszcz."), "Letnia ulewa.\n\nDeszcz.")
 
     def test_without_a_narrator(self):
         poem = {"id": "w1", "tytul": " Ulewa ", "tekst": SAVED_POEM[1] + "\n\n\n"}
@@ -1222,6 +1232,19 @@ class StudioPoemTest(unittest.TestCase):
         audio = base64.b64decode(found["audio"])
         self.assertTrue(audio[:3] == b"ID3" or audio[0] == 0xFF, audio[:4])  # mp3
         self.assertTrue((narrator.cache / "1.mp3").exists())  # kept next to the recording
+        self.assertEqual([p.name for p in narrator.cache.glob("*.part")], [])
+
+    def test_title_as_wicero_keeps_it(self):
+        poem = {"id": "w1", "tytul": " Letnia \n ulewa ", "tekst": "Deszcz."}
+        self.assertEqual(studio_export(poem)["title"], "Letnia ulewa")
+
+    def test_a_failed_recording(self):
+        """Piper without a model, a killed process: the poem goes out without the recording."""
+        poem = {"id": "w1", "tytul": "Ulewa", "tekst": SAVED_POEM[1]}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            found = studio_export(poem, BrokenNarrator())
+        self.assertEqual(found, {"source": "w1", "title": "Ulewa", "text": SAVED_POEM[1], "audio": None})
+        self.assertIn("nie nagrano wiersza", out.getvalue())
 
     @unittest.skipIf(TestClient is None, "fastapi not installed")
     def test_api(self):
@@ -1237,6 +1260,11 @@ class StudioPoemTest(unittest.TestCase):
             self.assertTrue(found["audio"])
             self.assertEqual(api.get("/v1/kompan/wiersze/nie-ma/studio").status_code, 404)
             self.assertEqual(api.get("/v1/kompan/wiersze/..%2F../studio").status_code, 404)
+            kompan.narrator = BrokenNarrator()
+            with contextlib.redirect_stdout(io.StringIO()):
+                broken = api.get(f"/v1/kompan/wiersze/{poem['id']}/studio")
+            self.assertEqual(broken.status_code, 200)
+            self.assertIsNone(broken.json()["audio"])
         finally:
             app.state.kompan = old
 

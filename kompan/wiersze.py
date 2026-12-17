@@ -14,6 +14,7 @@ import base64
 import json
 import os
 import re
+import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,30 +35,49 @@ def stanzas(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
 
 
+def studio_title(title: str) -> str:
+    """The title as Wicero keeps it: white space joined (wicero#12)."""
+    return " ".join(title.split())
+
+
 def spoken_poem(title: str, text: str) -> str:
     """What the narrator reads: the title, then the poem."""
-    title = title.strip()
+    title = studio_title(title)
     return f"{title}{'' if title[-1:] in '.!?…' else '.'}\n\n{text}" if title else text
+
+
+def _audio(narrator, spoken: str) -> str | None:
+    """The narrator's mp3 in base64; None when recording or encoding fails -
+    the poem goes out without the recording then (Wicero takes it so)."""
+    try:
+        from tools.web import mp3  # lameenc only when there is a narrator
+
+        wav = narrator.recording(spoken)
+        path = wav.with_suffix(".mp3")
+        if not path.exists():  # the same text - the same recording (cache by the text)
+            fd, name = tempfile.mkstemp(suffix=".mp3.part", dir=path.parent)  # two requests at once
+            os.close(fd)
+            partial = Path(name)
+            try:
+                mp3(wav, partial)
+                partial.replace(path)
+            finally:
+                partial.unlink(missing_ok=True)
+        return base64.b64encode(path.read_bytes()).decode("ascii")
+    except Exception as error:  # noqa: BLE001
+        print(f"kompan: nie nagrano wiersza: {type(error).__name__}: {error}", flush=True)
+        return None
 
 
 def studio_export(poem: dict, narrator=None) -> dict:
     """A poem ready to publish in AbleLab Studio (ablelab-plany #61, #114) - the
     body AP sends to Wicero as it is: {"source", "title", "text", "audio"}
-    ("audio" - the narrator reading it, mp3 in base64; None without Piper).
-    Nothing goes out from here."""
+    ("audio" - the narrator reading it, mp3 in base64; None without Piper or
+    when the recording fails). Nothing goes out from here."""
     text = stanzas(poem["tekst"])
-    audio = None
-    if narrator is not None:
-        from tools.web import mp3  # lameenc only when there is a narrator
-
-        wav = narrator.recording(spoken_poem(poem["tytul"], text))
-        path = wav.with_suffix(".mp3")
-        if not path.exists():  # the same text - the same recording (cache by the text)
-            partial = path.with_suffix(".mp3.part")
-            mp3(wav, partial)
-            partial.replace(path)
-        audio = base64.b64encode(path.read_bytes()).decode("ascii")
-    return {"source": poem["id"], "title": poem["tytul"].strip(), "text": text, "audio": audio}
+    title = studio_title(poem["tytul"])
+    audio = _audio(narrator, spoken_poem(title, text)) if narrator is not None else None
+    return {"source": poem["id"], "title": title, "text": text, "audio": audio}
 
 
 def _same(a: str, b: str) -> bool:
