@@ -10,9 +10,11 @@ wiersze/usuniete/ - nothing is lost, it can be brought back by hand.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +26,58 @@ POEM_ID = re.compile(r"[0-9a-z-]+")
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()  # microseconds: the order of poems saved in one second
+
+
+def stanzas(text: str) -> str:
+    """The text for AbleLab Studio: lines without trailing spaces, exactly one
+    empty line between stanzas, nothing around."""
+    lines = [line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
+
+
+def studio_title(title: str) -> str:
+    """The title as Wicero keeps it: white space joined (wicero#12)."""
+    return " ".join(title.split())
+
+
+def spoken_poem(title: str, text: str) -> str:
+    """What the narrator reads: the title, then the poem."""
+    title = studio_title(title)
+    return f"{title}{'' if title[-1:] in '.!?…' else '.'}\n\n{text}" if title else text
+
+
+def _audio(narrator, spoken: str) -> str | None:
+    """The narrator's mp3 in base64; None when recording or encoding fails -
+    the poem goes out without the recording then (Wicero takes it so)."""
+    try:
+        from tools.web import mp3  # lameenc only when there is a narrator
+
+        wav = narrator.recording(spoken)
+        path = wav.with_suffix(".mp3")
+        if not path.exists():  # the same text - the same recording (cache by the text)
+            fd, name = tempfile.mkstemp(suffix=".mp3.part", dir=path.parent)  # two requests at once
+            os.close(fd)
+            partial = Path(name)
+            try:
+                mp3(wav, partial)
+                partial.replace(path)
+            finally:
+                partial.unlink(missing_ok=True)
+        return base64.b64encode(path.read_bytes()).decode("ascii")
+    except Exception as error:  # noqa: BLE001
+        print(f"kompan: nie nagrano wiersza: {type(error).__name__}: {error}", flush=True)
+        return None
+
+
+def studio_export(poem: dict, narrator=None) -> dict:
+    """A poem ready to publish in AbleLab Studio (ablelab-plany #61, #114) - the
+    body AP sends to Wicero as it is: {"source", "title", "text", "audio"}
+    ("audio" - the narrator reading it, mp3 in base64; None without Piper or
+    when the recording fails). Nothing goes out from here."""
+    text = stanzas(poem["tekst"])
+    title = studio_title(poem["tytul"])
+    audio = _audio(narrator, spoken_poem(title, text)) if narrator is not None else None
+    return {"source": poem["id"], "title": title, "text": text, "audio": audio}
 
 
 def _same(a: str, b: str) -> bool:
