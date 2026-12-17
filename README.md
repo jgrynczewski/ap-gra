@@ -23,6 +23,7 @@ engine/              silnik (Python 3, bez UI): scenario.py - format, game.py - 
                      voice.py - głos narratora i nazwy nagrań, log.py - logi (rozmowy z AI, rozgrywki)
 tools/nagraj.py      nagrania Piperem (przy budowaniu obrazu Docker; Narrator - z kodu, w działającym kontenerze)
 tools/statystyki.py  podsumowanie rozgrywek z logów dane/rozgrywki/ (ile gier, które zakończenia i kiedy)
+tools/stan.py        alarm: stan komputera z AP dla healthchecks.io co 5 min, pauza przy wyłączaniu (poza Dockerem; tools/systemd/README.md)
 api/                 HTTP API (FastAPI) - cienka warstwa nad silnikiem, bez sesji
 kreator/             kreator gier z AI (osobna usługa ap-gra-kreator, port 8767): ai.py - jedyne wywołanie AI
                      z logiem, rozmowa.py - pytania, WRÓĆ, podsumowanie; tworzenie.py - gra z pomysłu

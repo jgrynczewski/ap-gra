@@ -201,13 +201,22 @@ def _quote_header(lines: list[str], i: int) -> int:
 
 def strip_quotes(text: str) -> str:
     """Only what the person wrote now: without the quoted earlier messages,
-    the signature and "Sent from my phone"."""
+    the signature and "Sent from my phone". The answer may also be below the
+    quote or between its lines, when the quoted lines have ">"; without ">"
+    nobody can tell where the quote ends, so everything below is dropped."""
     lines = _lines(text)
     kept = []
+    skip_to = 0
     for i, line in enumerate(lines):
+        if i < skip_to:
+            continue
         stripped = line.strip()
-        if _quote_header(lines, i):
-            break
+        if size := _quote_header(lines, i):
+            below = next((l.strip() for l in lines[i + size:] if l.strip()), "")
+            if not below.startswith(">"):
+                break
+            skip_to = i + size
+            continue
         if stripped in ("--", "-- "):
             break
         if stripped.startswith(">") or SENT_FROM.match(stripped):
@@ -498,7 +507,10 @@ def parse(raw: bytes) -> dict:
             body = part.get_content()
         elif kind == "text/html" and html is None:
             html = part.get_content()
-    text = strip_quotes(body) if body is not None else strip_quotes(html_text(html or ""))
+    if body is not None:
+        text = strip_quotes(body)
+    else:  # nothing above the quote: the answer may be below it
+        text = strip_quotes(html_text(html or "")) or strip_quotes(html_text(html or "", quotes=True))
     history = quote_history(body if body is not None else html_text(html or "", quotes=True))
     references = " ".join(str(mail.get(h, "")) for h in ("In-Reply-To", "References"))
     # Who else got it (To, Cc) - without the sender; Kompan's own address goes in receive()

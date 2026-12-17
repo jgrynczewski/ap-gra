@@ -72,8 +72,11 @@ SCHEMA = {
             "temat": {"type": "string"},
             "dla": {"type": "array", "items": {"type": "string"}},
             # A poem (or song lyrics): longer, verse under verse, shown in parts
-            "wiersz": {"type": "boolean"}},
-            "required": ["pytanie", "powitanie", "tresc", "temat", "dla", "wiersz"],
+            "wiersz": {"type": "boolean"},
+            # A reply: the questions of the message this letter does not answer;
+            # with any left the message still waits (Conversation._send)
+            "unanswered": {"type": "array", "items": {"type": "string"}}},
+            "required": ["pytanie", "powitanie", "tresc", "temat", "dla", "wiersz", "unanswered"],
             "additionalProperties": False},
         # A finished poem to save (docs/kompan.md -> Wiersze); empty "tekst" - none
         "wiersz": {"type": "object", "properties": {
@@ -195,6 +198,22 @@ MAIL_LATER = " (Wiadomość od: {} odłożona na później.)"
 MAIL_POSTPONED = " (Czeka odłożona wiadomość od: {}.)"
 MAIL_CLOSED = " (Na wiadomość od: {} nie będzie odpowiedzi.)"
 MAIL_SHOWN = " (Wiadomość od: {} otwarta i pokazana.)"
+# With every question to the AI (after the notes): the messages without an answer
+MAIL_STATE = "Stan poczty (pewne): na odpowiedź czekają wiadomości. Najpierw one; nie proponuj wierszy.\n{}"
+MAIL_STATE_NONE = "Stan poczty (pewne): żadna wiadomość nie czeka na odpowiedź."
+MAIL_STATE_SHOWN = 6
+# A reply that answers only some questions of a message: the rest still waits
+QUESTION_CHARS = 120
+# The text next to a proposal is shown only after the letter went: "Układam list. Wyślij?" is confusing then
+ABOUT_SENDING = re.compile(r"^(?:nie )?wy[śs]lij|^popraw|^wysyłam|układam|wysłać (?:go|ją|to|tak|list)|czeka na", re.I)
+SHOWN_AFTER_SENDING = ("wypowiedz i opcje: gdy proponujesz list w polu przekaz, ta osoba zobaczy je dopiero PO jego "
+                       "wysłaniu; nie mogą mówić o układaniu ani wysyłaniu tego listu, tylko o tym, co dalej")
+LETTER_ANSWERS = 3  # more of them do not fit MESSAGE_CHARS
+MANY_QUESTIONS = ("\n(W tej wiadomości jest dużo pytań, a w jednym liście mieszczą się 3 odpowiedzi. Licz je. Po trzeciej "
+                  "nie zadawaj następnego pytania, tylko zapytaj, czy wysłać to, co już jest, z odpowiedzią do wyboru "
+                  "„Wyślijmy tyle, resztę później”. Po wysłaniu listu idziecie dalej, znowu po 3.)")
+QUESTIONS_LEFT = " (W wiadomości od: {} zostały pytania bez odpowiedzi: {}. Ta wiadomość dalej czeka.)"
+PARTLY_ANSWERED = "\n(Na część tej wiadomości odpowiedź już poszła. Bez odpowiedzi zostały pytania: {}.)"
 # An AI answer that asks to read a message ("Przeczytajmy wiadomość od Oli"):
 # the code opens it when it is chosen, whatever the AI does (asks_for_mail)
 OPEN_MAIL = re.compile(r"przeczyt|odczyt|otw[oó]rz|otwier|poka[żz]|zobacz", re.I)
@@ -393,13 +412,25 @@ def private_word(query: str, names: list[str]) -> str:
     return ""
 
 
-def named_in(text: str, names: list[str]) -> list[str]:
+def sender_forms(part: str) -> set[str]:
+    """Also the short "od Ani", "od Mai". Only for the words right after "od":
+    elsewhere "ani" is an ordinary word."""
+    return name_forms(part) | ({part[:-2] + "i"} if len(part) >= 4 and part.endswith(("ia", "ja")) else set())
+
+
+def named_in(text: str, names: list[str], forms: Callable[[str], set[str]] = name_forms) -> list[str]:
     """The people named in a text, also inflected ("od Cioci Oli"); when some
     match with more words of the name ("Jan Nowak" among Jans) - only them."""
     words = set(re.findall(r"\w+", text.lower()))
-    scores = {name: sum(bool(words & name_forms(part)) for part in re.findall(r"\w+", name.lower()))
+    scores = {name: sum(bool(words & forms(part)) for part in re.findall(r"\w+", name.lower()))
               for name in names}
     best = max(scores.values(), default=0)
+    if not best:
+        # The AI may write the name the Polish way: "Mariusza" - Marius
+        plain = {word.replace("ł", "l") for word in words}
+        return [name for name in names if any(
+            len(part) >= 4 and word.startswith(part) and len(word) - len(part) <= 3
+            for part in re.findall(r"\w+", name.lower().replace("ł", "l")) for word in plain)]
     return [name for name, score in scores.items() if best and score == best]
 
 
@@ -412,7 +443,7 @@ def asks_for_mail(option: str, question: str, names: list[str]) -> tuple[bool, s
     about_mail = MAIL_WORD.search(option) or MAIL_WORD.search(question)
     _, said_from, sender = option.partition(" od ")
     if said_from and about_mail and (OPEN_MAIL.search(option) or BACK_TO_MAIL.search(option)):
-        found = named_in(sender, names)
+        found = named_in(sender, names, sender_forms)
         return len(found) == 1, found[0] if len(found) == 1 else ""
     # "Tak, przeczytajmy ją teraz": who wrote is in the question
     if (OPEN_MAIL.search(option) and (MAIL_WORD.search(option) or MAIL_IT.search(option) and about_mail)
@@ -537,6 +568,9 @@ def problems(answer: dict, people: list[str] = (), sent: list[str] = (),
             found.append(f"z propozycją sprawdzenia (pole szukaj) najwyżej {MAX_OPTIONS - 1} odpowiedzi do wyboru")
         if len(query) > QUERY_CHARS:
             found.append(f"pole szukaj.zapytanie: najwyżej {QUERY_CHARS} znaków")
+    if (answer["przekaz"]["tresc"].strip()
+            and (ABOUT_SENDING.search(answer["wypowiedz"]) or any(ABOUT_SENDING.search(o) for o in answer["opcje"]))):
+        found.append(SHOWN_AFTER_SENDING)
     return found
 
 
@@ -737,8 +771,26 @@ class Kompan:
         last = messages[-1]
         content = last["content"]
         blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
-        blocks.append({"type": "text", "text": f"Twoje notatki (pole zapamietaj):\n{self.notes.for_ai()}"})
+        blocks.append({"type": "text", "text": f"Twoje notatki (pole zapamietaj):\n{self.notes.for_ai()}\n\n"
+                                               f"{self.mail_for_ai()}"})
         return messages[:-1] + [{"role": last["role"], "content": blocks}]
+
+    def mail_for_ai(self) -> str:
+        """Whose messages still wait for an answer - they go before any other topic.
+        Without what nobody answers: automatic mails and bounces."""
+        waiting = [m for m in self.correspondence.new() + self.correspondence.postponed()
+                   if not (m.get("automat") or m.get("bez_odpowiedzi") or m.get("zwrot"))]
+        if not waiting:
+            return MAIL_STATE_NONE
+        waiting.sort(key=lambda m: ("?" not in m["tresc"], m["id"]))
+        lines = [f"- od: {writer(m)}, temat „{m['temat']}”, {day(m['czas'])}"
+                 + (", odpowiedź była tylko na część, zostały pytania: " + "; ".join(m["open_questions"])
+                    if m.get("open_questions") else ", jest w niej pytanie" if "?" in m["tresc"] else "")
+                 + (", odłożona na później" if m["stan"] == MAIL_WAITING else "")
+                 for m in waiting[:MAIL_STATE_SHOWN]]
+        if len(waiting) > MAIL_STATE_SHOWN:
+            lines.append(f"- i jeszcze {len(waiting) - MAIL_STATE_SHOWN}")
+        return MAIL_STATE.format("\n".join(lines))
 
     # --- conversations ----------------------------------------------------
 
@@ -852,6 +904,9 @@ class Kompan:
         if message["kierunek"] != FROM:
             return WRITE_OPENING.format(**message) + others + (NO_GREETING if context["napisal"] else GREET)
         return (REPLY_OPENING.format(**message) + others + (NO_GREETING if context["napisal"] else GREET)
+                + (PARTLY_ANSWERED.format("; ".join(message["open_questions"]))
+                   if message.get("open_questions") and message["stan"] != CLOSED else "")
+                + (MANY_QUESTIONS if message["tresc"].count("?") > LETTER_ANSWERS else "")
                 + sender_notes(message))
 
     def group_opening(self, message: dict) -> str:
@@ -1119,7 +1174,9 @@ class Conversation:
                                     "tresc": self._sent_text(proposal),
                                     "temat": proposal.get("temat", "").strip(),
                                     "dla": [name.strip() for name in proposal["dla"]],
-                                    "wiersz": bool(proposal.get("wiersz"))},
+                                    "wiersz": bool(proposal.get("wiersz")),
+                                    "unanswered": [q.strip()[:QUESTION_CHARS] for q in proposal.get("unanswered", [])
+                                                   if q.strip()]},
                         "wiersz": {"tytul": (answer.get("wiersz") or {}).get("tytul", "").strip(),
                                    "tekst": (answer.get("wiersz") or {}).get("tekst", "").strip()},
                         "szukaj": lookup,
@@ -1301,7 +1358,8 @@ class Conversation:
             flow = {"etap": "potwierdz", "pytanie": proposal["pytanie"], "tresc": proposal["tresc"],
                     "powitanie": proposal.get("powitanie", ""), "dla": [n for n in everybody if n in meant] or [name],
                     "dla_modelu": proposal["dla"], "kandydaci": [name], "odbiorcy": [name], "strona": 0,
-                    "odpowiedz": True, "wiersz": bool(proposal.get("wiersz"))}
+                    "odpowiedz": True, "wiersz": bool(proposal.get("wiersz")),
+                    "unanswered": proposal.get("unanswered", [])}
             again = [n for n in everybody if n in self.fix_for]
             if len(everybody) > 1 and not again:
                 # The message went to more people: only the sender or everybody
@@ -1447,9 +1505,20 @@ class Conversation:
                                            message["temat"], {"temat_id": context["temat_id"],
                                                               "temat": context["temat"]}, others=others)
             if context["wiadomosc"]:
-                kompan.correspondence.update(context["wiadomosc"], stan=CLOSED)
                 if context.get("grupa"):  # many people: the reply answers all of it
                     kompan.correspondence.close_waiting(context["temat_id"])
+                left = flow.get("unanswered", [])
+                message = kompan.correspondence.update(context["wiadomosc"], stan=MAIL_WAITING if left else CLOSED,
+                                                       open_questions=left)
+                if left:
+                    # Answered in part: it still waits, and the next letter here goes to the same
+                    # topic. Not asked about by the code again in this conversation - the AI knows
+                    kompan.correspondence.update(message["id"], ogloszona=True, w_rozmowie=True,
+                                                 wspomniana_w=self.id, przypomniana_w=self.id)
+                    self.info += QUESTIONS_LEFT.format(writer(message), "; ".join(left))
+                    self.log.write("pytania_bez_odpowiedzi", id=message["id"], pytania=left)
+                    self.reply_to = kompan.reply_context(message)
+                    return queued
             self.reply_to = None
             return queued
         people = [kompan.people.find(name) for name in flow["odbiorcy"]]
