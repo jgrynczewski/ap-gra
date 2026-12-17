@@ -859,6 +859,10 @@ class Checker:
         self.fetch = fetch
         self.correspondence = correspondence
         self.on_new = on_new  # e.g. recordings of the new message
+        # For the health of the service (the alarm): the last check that worked,
+        # and the failures since then - {"since", "at", "kind"}, without the message
+        self.checked_at: str | None = None
+        self.error: dict | None = None
 
     def check(self) -> None:
         def handle(raw: bytes) -> None:
@@ -870,6 +874,12 @@ class Checker:
             self.fetch(handle)
         except Exception as error:  # noqa: BLE001 - no internet, wrong password, ...
             self.correspondence.log.write("poczta_blad", blad=f"{type(error).__name__}: {error}")
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            self.error = {"since": self.error["since"] if self.error else now, "at": now,
+                          "kind": type(error).__name__}
+            return
+        self.checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.error = None
 
     def forever(self) -> None:
         stop = threading.Event()

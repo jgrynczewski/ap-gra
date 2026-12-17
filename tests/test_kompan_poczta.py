@@ -298,6 +298,33 @@ class CorrespondenceTest(unittest.TestCase):
         Checker(broken, kompan.correspondence).check()
         self.assertIn("poczta_blad", (kompan.data / "poczta.jsonl").read_text())
 
+    def test_checker_state(self):
+        """For the alarm (ablelab-plany #105): the last check that worked, failures since then."""
+        kompan, _, _ = setup()
+        works = [True]
+
+        def fetch(handle):
+            if not works[0]:
+                raise OSError("brak sieci: imap.example.com")
+
+        checker = Checker(fetch, kompan.correspondence)
+        self.assertEqual((checker.checked_at, checker.error), (None, None))
+        checker.check()
+        checked = checker.checked_at
+        self.assertTrue(checked)
+        works[0] = False
+        checker.check()
+        first = dict(checker.error)
+        self.assertEqual(set(first), {"since", "at", "kind"})
+        self.assertEqual(first["kind"], "OSError")  # not the message
+        checker.error["since"] = "2026-01-01T00:00:00+00:00"
+        checker.check()
+        self.assertEqual(checker.error["since"], "2026-01-01T00:00:00+00:00")  # since the first failure
+        self.assertEqual(checker.checked_at, checked)
+        works[0] = True
+        checker.check()
+        self.assertIsNone(checker.error)
+
 
 class FakeGmail:
     """An IMAP inbox: {uid: raw}, UIDNEXT, UIDVALIDITY; remembers every call."""
@@ -1248,6 +1275,8 @@ class ApiTest(unittest.TestCase):
     def test_flow(self):
         health = self.api.get("/v1/kompan/health").json()
         self.assertEqual((health["poczta_nowe"], health["poczta_czeka"], health["poczta_jest"]), ([], 0, False))
+        self.assertIn("mail_checked", health)
+        self.assertIn("ai_error", health)
         self.kompan.correspondence.receive(mail())
         health = self.api.get("/v1/kompan/health").json()
         self.assertEqual((health["poczta_nowe"], health["poczta_czeka"], health["poczta_jest"]),

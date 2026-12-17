@@ -393,6 +393,27 @@ class AiTest(unittest.TestCase):
         with self.assertRaises(AIError):
             AI(client=client).ask(Log(Path(tempfile.mkdtemp()) / "l.jsonl"), "t", "s", [], {})
 
+    def test_last_answer_and_error(self):
+        """For the health of the service (ablelab-plany #105): times and the kind, no text."""
+        class BadRequestError(Exception):
+            pass
+
+        log = Log(Path(tempfile.mkdtemp()) / "l.jsonl")
+        ai = AI(client=FakeClient(BadRequestError("Your credit balance is too low to access the API"),
+                                  response(Q1, stop_reason="refusal"), Q1, ConnectionError("x")))
+        self.assertEqual((ai.last_ok, ai.last_error), (None, None))
+        for kind in ("no_credit", "AIError"):
+            with self.assertRaises(AIError):
+                ai.ask(log, "t", "s", [], {})
+            self.assertEqual(ai.last_error["kind"], kind)
+        self.assertIsNone(ai.last_ok)
+        ai.ask(log, "t", "s", [], {})
+        self.assertTrue(ai.last_ok >= ai.last_error["at"])
+        with self.assertRaises(AIError):
+            ai.search(log, "t", "s", [], [])
+        self.assertEqual(ai.last_error["kind"], "offline")
+        self.assertEqual(set(ai.last_error), {"at", "kind"})
+
 
 if __name__ == "__main__":
     unittest.main()
