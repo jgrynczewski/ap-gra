@@ -74,6 +74,19 @@ class StanTest(unittest.TestCase):
         self.assertEqual(stan.check_service(f"{self.base}/slow", timeout=0.3), "timeout")
         self.assertEqual(stan.check_service("http://127.0.0.1:1/v1/health"), "brak połączenia")
 
+    def test_kompan_that_answers_but_does_not_work(self):
+        now = stan.datetime(2026, 12, 17, 12, 0, tzinfo=stan.timezone.utc)
+        mail = {"since": "2026-12-17T11:20:00+00:00", "at": "2026-12-17T11:59:00+00:00", "kind": "OSError"}
+        self.assertEqual(stan.health_warning({"ok": True, "mail_error": mail}, now), "poczta nie działa od 40 min")
+        mail["since"] = "2026-12-17T11:45:00+00:00"
+        self.assertIsNone(stan.health_warning({"ok": True, "mail_error": mail}, now))  # not long yet
+        ai = {"at": "2026-12-17T11:00:00+00:00", "kind": "no_credit"}
+        self.assertEqual(stan.health_warning({"ok": True, "ai_error": ai, "ai_ok": None}, now), "AI: brak środków")
+        self.assertIsNone(stan.health_warning({"ok": True, "ai_error": ai, "ai_ok": "2026-12-17T11:30:00+00:00"}, now))
+        self.assertIsNone(stan.health_warning({"ok": True, "ai_error": dict(ai, kind="AIError")}, now))  # one refusal
+        self.assertIsNone(stan.health_warning({"ok": True, "mail_error": {"since": "zle"}, "ai_error": "x"}, now))
+        self.assertIsNone(stan.health_warning({"ok": True}, now))  # the game server, the creator
+
     def test_problems_name_only_services_and_reasons(self):
         config = self.config(services={"gry": f"{self.base}/ok", "kompan": f"{self.base}/down"},
                              ap_process="python.*ap\\.py")

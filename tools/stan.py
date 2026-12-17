@@ -7,7 +7,8 @@ when all is well, /fail with a short reason ("kompan: timeout") when not.
 On a normal shutdown the check is paused (--pause), so a computer switched
 off sends no alarm; the first ping after the start resumes it. Silence
 without a pause (a hang, no internet) is an alarm after the grace time set
-in healthchecks.io.
+in healthchecks.io. Kompan answering, but its mailbox failing for 30 min or
+its AI without credit, is a failure too (stage 2).
 
 Only technical data go out: service names, "ok" / a reason / an HTTP code.
 Never the answers of the services (Kompan's health has names of people).
@@ -49,6 +50,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 CONFIG = Path.home() / ".ablelab" / "stan.conf"
@@ -62,6 +64,8 @@ SEND_TRIES = 2
 MIN_FREE_GB = 2.0
 AP_PROCESS = r"python.*ap\.py"  # pgrep -f: AP is "python ap.py" (Python 2.7)
 BOOT_GRACE_MIN = 10.0
+MAIL_SILENT_MIN = 30  # Kompan's mailbox failing this long - an alarm (one failure is no news)
+AI_FATAL = {"no_credit": "brak środków", "AuthenticationError": "zły klucz"}  # until an answer comes
 
 
 class ConfigError(Exception):
@@ -111,7 +115,33 @@ def check_service(url: str, timeout: float = TIMEOUT) -> str | None:
         return "timeout" if "timed out" in str(reason) else "brak połączenia"
     except (OSError, ValueError):  # a timeout while reading, not JSON
         return "zła odpowiedź"
-    return None if isinstance(data, dict) and data.get("ok") is True else "zła odpowiedź"
+    if not (isinstance(data, dict) and data.get("ok") is True):
+        return "zła odpowiedź"
+    return health_warning(data)
+
+
+def _time(value) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def health_warning(data: dict, now: datetime | None = None) -> str | None:
+    """A service that answers, but does not work (Kompan, #105 stage 2): the
+    mailbox failing for MAIL_SILENT_MIN, or the AI refusing every answer (no
+    credit, a wrong key) - until an answer comes after the error."""
+    now = now or datetime.now(timezone.utc)
+    mail = data.get("mail_error")
+    since = _time(mail.get("since")) if isinstance(mail, dict) else None
+    if since and since.tzinfo and (now - since).total_seconds() >= MAIL_SILENT_MIN * 60:
+        return f"poczta nie działa od {int((now - since).total_seconds() // 60)} min"
+    ai = data.get("ai_error")
+    if isinstance(ai, dict) and ai.get("kind") in AI_FATAL:
+        at, ok = _time(ai.get("at")), _time(data.get("ai_ok"))
+        if at and (ok is None or ok < at):
+            return f"AI: {AI_FATAL[ai['kind']]}"
+    return None
 
 
 def check_process(name: str) -> str | None:
