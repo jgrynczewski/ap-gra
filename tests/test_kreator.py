@@ -21,7 +21,7 @@ from kreator.ai import AI, AIError  # noqa: E402
 from engine.log import Log  # noqa: E402
 from kreator.rozmowa import (BLAD, INNE_PROPOZYCJE, MYSLI, PODSUMOWANIE, PRZERWANA,  # noqa: E402
                              PYTANIE, ROZPOCZNIJ, ZATWIERDZONA, Conversation,
-                             ConversationError, problems)
+                             ConversationError, INTERFACE, problems)
 
 try:
     from fastapi.testclient import TestClient
@@ -239,6 +239,23 @@ class ConversationTest(unittest.TestCase):
         c, client = conversation("to nie jest JSON")
         c.start()
         self.assertEqual(c.view()["status"], BLAD)
+
+    def test_no_credit(self):
+        """ablelab-plany #133: no credit - its own reason, no WRÓĆ, no second call to the AI."""
+        class BadRequestError(Exception):
+            pass
+
+        no_credit = BadRequestError("Your credit balance is too low to access the Anthropic API.")
+        c, client = conversation(Q1, no_credit)
+        c.start()
+        c.answer(1)
+        view = c.view()
+        self.assertEqual((view["status"], view["powod"], view["mozna_wrocic"]), (BLAD, "srodki", False))
+        other = Conversation(Path(tempfile.mkdtemp()) / "r2", c.ai, run=lambda work: work())
+        other.start()  # the same AI a moment later: not asked
+        self.assertEqual((other.view()["powod"], other.view()["mozna_wrocic"]), ("srodki", False))
+        self.assertEqual(len(client.calls), 2)
+        self.assertIn("brak_srodkow", INTERFACE)
 
     def test_late_answer_after_back_is_ignored(self):
         pending = []

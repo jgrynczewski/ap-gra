@@ -27,7 +27,7 @@ from typing import Callable
 from engine import voice
 from engine.screen import text_lines
 
-from .ai import AI, AIError
+from .ai import AI, AIError, no_credit, out_of_credit
 from engine.log import Log
 
 logger = logging.getLogger("kreator.rozmowa")
@@ -75,6 +75,7 @@ INTERFACE = {
     "mysle": "Myślę...",
     "wybrales": "Twój wybór:",  # potwierdzenie wyboru - jak w grze (engine/voice.py)
     "blad": "Coś poszło nie tak. Wróć albo przerwij.",
+    "brak_srodkow": "Na dziś nie da się tworzyć gier, bo skończyły się środki na AI. Wróćmy do tego jutro.",
     # Tile on the GRY PRZYGODOWE board in AP that opens this conversation
     "stworz_gre": "Stwórz grę",
     # Making the game (kreator/tworzenie.py)
@@ -143,6 +144,7 @@ class Conversation:
         self.steps: list[dict] = []  # {"ai": answer, "wybor": message to the AI or None}
         self.status = MYSLI
         self._generation = 0  # bumped by WRÓĆ / PRZERWIJ - older AI answers are dropped
+        self.no_credit = False  # the last failure (BLAD) was no credit for the AI - AP says so
 
     # --- the AI in the background ---------------------------------------
 
@@ -164,6 +166,8 @@ class Conversation:
     def _work(self, generation: int, messages: list[dict]) -> None:
         try:
             answer = None
+            if out_of_credit(self.ai):  # no credit a moment ago: the same error, without asking the AI
+                raise AIError("brak środków na AI (bez pytania AI)")
             for attempt in range(1, ATTEMPTS + 1):
                 answer = self.ai.ask(self.log, "rozmowa", PROMPT, messages, SCHEMA)
                 found = problems(answer)
@@ -181,7 +185,8 @@ class Conversation:
             with self._lock:
                 if generation == self._generation:
                     self.status = BLAD
-                    self.log.write("blad", blad=str(error))
+                    self.no_credit = no_credit(error) or out_of_credit(self.ai)
+                    self.log.write("blad", blad=str(error), brak_srodkow=self.no_credit)
                     self._save()
             return
         with self._lock:
@@ -273,6 +278,8 @@ class Conversation:
     def can_go_back(self) -> bool:
         if self.status in (PYTANIE, PODSUMOWANIE):
             return len(self.steps) >= 2
+        if self.status == BLAD and self.no_credit:
+            return False  # going back would only lead to the same error
         return self.status in (MYSLI, BLAD) and len(self.steps) >= 1
 
     # --- the view for AP --------------------------------------------------
@@ -304,6 +311,8 @@ class Conversation:
                 "opcje": [{"numer": n, "tekst": t, "audio": self.audio(t)}
                           for n, t in enumerate(self._options(), start=1)],
                 "mozna_wrocic": self.can_go_back(),
+                # Why BLAD: "srodki" - no credit for the AI (text "brak_srodkow", only PRZERWIJ)
+                "powod": "srodki" if self.status == BLAD and self.no_credit else "",
                 "pytanie_nr": sum(1 for s in self.steps if not s["ai"]["koniec"]),
                 "tytul": self.steps[-1]["ai"]["tytul"] if self.status in (PODSUMOWANIE, ZATWIERDZONA) else "",
             }
