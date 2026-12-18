@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from kreator.ai import AI, configured
 from kreator.rozmowa import audio_of
+from engine import logs
 from tools import liczniki
 
 from .notatki import GUESS
@@ -72,7 +73,7 @@ def record_interface(narrator) -> None:
         try:
             narrator.recording(text)
         except Exception as error:  # noqa: BLE001 - AP reads with its own voice then
-            print(f"kompan: nie nagrano {text!r}: {error}", flush=True)
+            log.warning("interface recording failed chars=%s kind=%s", len(text), type(error).__name__)
 
 
 @asynccontextmanager
@@ -90,7 +91,10 @@ async def lifespan(app: FastAPI):
     yield
 
 
+log = logs.setup("kompan", model=MODEL, effort=EFFORT, limit_usd=LIMIT_USD, search_limit=SEARCH_LIMIT,
+                 ai=configured(), mail=GMAIL.configured(), test=TEST)
 app = FastAPI(title="ap-gra-kompan", lifespan=lifespan)
+logs.log_requests(app, "kompan")
 app.state.kompan = Kompan(DATA, AI(model=MODEL, effort=EFFORT), _narrator(), AUDIO_URL, LIMIT_USD,
                           send=GMAIL if GMAIL.configured() else None,
                           fetch=INBOX if GMAIL.configured() else None,

@@ -1,12 +1,25 @@
 # On the AP computer: docker compose up -d --build
 # Starts with the system (restart), reachable only from this computer.
+
+# docker logs of every service: rotated, so they never fill the disk
+# (ablelab-plany watki/logi.md); ABLELAB_LOG=DEBUG in .env* for more
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "2m"
+    max-file: "5"
+
 services:
   ap-gra:
     build:
       context: .
       target: app
+      args:
+        # The short commit in the start line of every service (tools/kompan-aktualizuj.sh sets it)
+        AP_GRA_COMMIT: ${AP_GRA_COMMIT:-}
     image: ap-gra
     container_name: ap-gra
+    logging: *logging
     restart: unless-stopped
     ports:
       - "127.0.0.1:8766:8766"
@@ -23,6 +36,7 @@ services:
     depends_on:
       - ap-gra
     container_name: ap-gra-kreator
+    logging: *logging
     restart: unless-stopped
     command: ["uvicorn", "kreator.app:app", "--host", "0.0.0.0", "--port", "8767"]
     ports:
@@ -41,6 +55,7 @@ services:
     depends_on:
       - ap-gra
     container_name: ap-gra-kompan
+    logging: *logging
     restart: unless-stopped
     command: ["uvicorn", "kompan.app:app", "--host", "0.0.0.0", "--port", "8768"]
     ports:
@@ -63,6 +78,7 @@ services:
     image: ap-gra
     pull_policy: never
     container_name: ap-gra-kompan-test
+    logging: *logging
     restart: "no"
     command: ["uvicorn", "kompan.app:app", "--host", "0.0.0.0", "--port", "8769"]
     ports:
@@ -85,6 +101,7 @@ services:
     depends_on:
       - ap-gra
     container_name: ap-gra-rysownik
+    logging: *logging
     restart: unless-stopped
     command: ["python", "-m", "rysownik.serwis", "/praca"]
     network_mode: none

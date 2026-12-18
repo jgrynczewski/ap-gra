@@ -17,6 +17,7 @@ simply sends a shorter conversation.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +29,8 @@ from engine.screen import text_lines
 
 from .ai import AI, AIError
 from engine.log import Log
+
+logger = logging.getLogger("kreator.rozmowa")
 
 PROMPT = (Path(__file__).parent / "prompty" / "rozmowa.md").read_text(encoding="utf-8")
 
@@ -201,6 +204,7 @@ class Conversation:
                 self.narrator.recording(text)
             except Exception as error:  # noqa: BLE001
                 self.log.write("blad_nagrania", tekst=text, blad=f"{type(error).__name__}: {error}")
+                logger.warning("recording failed chars=%s kind=%s", len(text), type(error).__name__)
 
     # --- what AP does -----------------------------------------------------
 
