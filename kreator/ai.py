@@ -81,6 +81,26 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# Out of credit does not pass by itself: for this long after such an error the
+# AI is not asked again (no answer, no ten tries in a row - ablelab-plany #133)
+NO_CREDIT_PAUSE = 600  # [s]
+
+
+def no_credit(error: AIError) -> bool:
+    return error_kind(error) == "no_credit"
+
+
+def out_of_credit(ai: "AI", now: datetime | None = None) -> bool:
+    """The last error of this AI was no credit, less than NO_CREDIT_PAUSE ago,
+    and no answer has come since then (an answer in the same second came
+    before it: the times are to a second, credit is not topped up that fast)."""
+    error = ai.last_error
+    if not error or error["kind"] != "no_credit" or (ai.last_ok and ai.last_ok > error["at"]):
+        return False
+    now = now or datetime.now(timezone.utc)
+    return (now - datetime.fromisoformat(error["at"])).total_seconds() < NO_CREDIT_PAUSE
+
+
 def _tracked(method):
     """The time of the last answer and of the last error (AI.last_ok, AI.last_error)."""
     @functools.wraps(method)

@@ -221,6 +221,36 @@ class ConversationTest(unittest.TestCase):
         conversation.come_back()
         self.assertEqual((conversation.status, conversation.view()["powod"]), (PYTANIE, ""))
 
+    def test_no_credit_is_told_and_not_retried(self):
+        """ablelab-plany #133: no credit - said plainly, no WRÓĆ, the AI is not asked again for a while."""
+        class BadRequestError(Exception):
+            pass
+
+        no_credit = BadRequestError("Your credit balance is too low to access the Anthropic API.")
+        kompan, client = make(A1, A2, no_credit, A2)
+        conversation = kompan.new()
+        conversation.answer(1)
+        conversation.answer(1)
+        view = conversation.view()
+        self.assertEqual((view["status"], view["powod"], view["mozna_wrocic"]), (BLAD, "srodki", False))
+        with self.assertRaises(ConversationError):
+            conversation.back()
+        calls = len(client.calls)
+        conversation.come_back()  # a moment later: the same text, without asking the AI
+        self.assertEqual(len(client.calls), calls)
+        self.assertEqual(conversation.view()["powod"], "srodki")
+        self.assertEqual(kompan.new().view()["powod"], "srodki")  # a new conversation too
+        self.assertEqual(len(client.calls), calls)
+        # After a restart (read from stan.json) it is still known
+        self.assertEqual(type(conversation)(conversation.directory, kompan).view()["powod"], "srodki")
+        # After the pause the AI is asked again; an answer ends it
+        later = datetime.now(timezone.utc) + timedelta(minutes=11)
+        with mock.patch("kreator.ai.datetime", wraps=datetime) as clock:
+            clock.now.return_value = later
+            conversation.come_back()
+        view = conversation.view()
+        self.assertEqual((view["status"], view["powod"], view["mozna_wrocic"]), (PYTANIE, "", True))
+
     def test_leaving_changes_nothing(self):
         kompan, client = make(A1)
         conversation = kompan.new()

@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 from engine.log import Log
 from engine.screen import MAX_LINES, text_lines
-from kreator.ai import AI, AICancelled, AIError
+from kreator.ai import AI, AICancelled, AIError, no_credit, out_of_credit
 from kreator.rozmowa import audio_of, new_id
 
 from .koszty import Costs
@@ -338,12 +338,15 @@ INTERFACE = {
     "blad": "Coś poszło nie tak. Wróć albo zakończ.",
     "brak_internetu": "Nie mam połączenia z internetem. Za chwilę spróbuj jeszcze raz: Wróć albo zakończ.",
     "limit": "Na dziś muszę już kończyć. Wróćmy do tego jutro.",
+    "brak_srodkow": ("Na dziś nie mogę rozmawiać, bo skończyły się środki na AI. "
+                     "Wiadomości możesz czytać jak zwykle. Dałem znać, żeby to naprawić."),
 }
 
 # Statuses
 MYSLI = "mysli"  # the AI is working; AP shows "Myślę..." and asks again
 PYTANIE = "pytanie"
 BLAD = "blad"  # the AI failed; WRÓĆ shows the last question, coming back tries again
+# (out of credit: no WRÓĆ, the AI is not asked again for a while - kreator.ai.out_of_credit)
 LIMIT = "limit"  # the daily cost limit; coming back the next day tries again
 PRZEGLAD = "przeglad"  # the review of new entries, before the AI's question
 PRZEKAZ = "przekaz"  # passing something on: to whom, then Wyślij / Popraw / Nie wysyłaj
@@ -921,7 +924,7 @@ class Kompan:
         means they stay in the conversation and it is tried again later."""
         with self._summary_lock:
             start = conversation.folded
-            if upto <= start or self.costs.over_limit():
+            if upto <= start or self.costs.over_limit() or out_of_credit(self.ai):
                 return
             exchanges = "\n\n".join(conversation.exchange(step) for step in conversation.steps[start:upto])
             message = (f"{self.state_for_ai()}\n\n"
@@ -976,6 +979,7 @@ class Conversation:
         self._generation = 0  # bumped by WRÓĆ - older AI answers are dropped
         self._working: int | None = None  # the generation an AI work runs for
         self.offline = False  # the last failure (BLAD) was no internet - AP says so
+        self.no_credit = False  # the last failure (BLAD) was no credit for the AI - AP says so
         state = directory / "stan.json"
         if state.is_file():
             saved = json.loads(state.read_text(encoding="utf-8"))
@@ -991,6 +995,7 @@ class Conversation:
             self.snapshot = saved.get("migawka")
             self.choosing = saved.get("lista")
             self.offline = saved.get("bez_internetu", False)
+            self.no_credit = saved.get("brak_srodkow", False)
 
     # --- the AI in the background ---------------------------------------
 
@@ -1025,6 +1030,14 @@ class Conversation:
                         self.log.write("limit_dzienny", usd=round(self.kompan.costs.today(), 4))
                         self._save()
                 return
+            if out_of_credit(self.kompan.ai):
+                # No credit a moment ago: the same error again, without asking the AI
+                with self._lock:
+                    if generation == self._generation:
+                        self.status, self.offline, self.no_credit = BLAD, False, True
+                        self.log.write("blad", blad="brak środków na AI (bez pytania AI)", brak_srodkow=True)
+                        self._save()
+                return
             if not self._search(generation):
                 return
             with self._lock:
@@ -1056,8 +1069,9 @@ class Conversation:
             with self._lock:
                 if generation == self._generation:
                     self.status = BLAD
-                    self.offline = error.offline
-                    self.log.write("blad", blad=str(error), bez_internetu=error.offline)
+                    self.offline, self.no_credit = error.offline, no_credit(error)
+                    self.log.write("blad", blad=str(error), bez_internetu=error.offline,
+                                   brak_srodkow=self.no_credit)
                     self._save()
                 elif isinstance(error, AICancelled):
                     self.log.write("odpowiedz_ai_pominieta", powod="użytkownik wrócił", przerwana=True)
@@ -1875,6 +1889,8 @@ class Conversation:
     def can_go_back(self) -> bool:
         if self.status in (PRZEGLAD, PRZEKAZ, CZYTANIE, ZAPIS, LISTA):
             return False
+        if self.status == BLAD and self.no_credit:
+            return False  # going back would only lead to the same error
         active = len(self.steps) - self.folded
         return active >= 2 if self.status == PYTANIE else active >= 1
 
@@ -1938,9 +1954,17 @@ class Conversation:
                 "stale": self._buttons(self._fixed(), len(answers) + 1),
                 "mozna_wrocic": self.can_go_back(),
                 "tytul": self.title(),
-                # Why BLAD: "internet" - AP says there is no connection (text "brak_internetu")
-                "powod": "internet" if self.status == BLAD and self.offline else "",
+                # Why BLAD: "internet" - AP says there is no connection (text "brak_internetu"),
+                # "srodki" - no credit for the AI (text "brak_srodkow", only ZAKOŃCZ)
+                "powod": self._reason(),
             }
+
+    def _reason(self) -> str:
+        if self.status != BLAD:
+            return ""
+        if self.no_credit:
+            return "srodki"
+        return "internet" if self.offline else ""
 
     def _save(self) -> None:
         _write_json(self.directory / "stan.json", {
@@ -1949,5 +1973,5 @@ class Conversation:
             "poprawa": self.fix_for, "informacja": self.info, "odpowiedz_na": self.reply_to,
             "czytanie": self.reading, "wiersz": self.poem, "poprawiany_wiersz": self.fixing,
             "wysylany_wiersz": self.sending, "migawka": self.snapshot, "lista": self.choosing,
-            "bez_internetu": self.offline,
+            "bez_internetu": self.offline, "brak_srodkow": self.no_credit,
             "kroki": self.steps})
