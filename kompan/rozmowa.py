@@ -339,7 +339,7 @@ INTERFACE = {
     "brak_internetu": "Nie mam połączenia z internetem. Za chwilę spróbuj jeszcze raz: Wróć albo zakończ.",
     "limit": "Na dziś muszę już kończyć. Wróćmy do tego jutro.",
     "brak_srodkow": ("Na dziś nie mogę rozmawiać, bo skończyły się środki na AI. "
-                     "Wiadomości możesz czytać jak zwykle. Dałem znać, żeby to naprawić."),
+                     "Wiadomości możesz czytać jak zwykle."),
 }
 
 # Statuses
