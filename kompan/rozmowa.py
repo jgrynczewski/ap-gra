@@ -15,6 +15,7 @@ only the recent exchanges; older ones are folded into the summary.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 from datetime import datetime, timezone
@@ -36,6 +37,8 @@ from .skrzynka import (ENOUGH, FORWARD, LATER, NEXT, NO_REPLY, REPLY, WRITE, CLO
 from .stan import Source, State, changes_text
 from .wiadomosci import SENT, Outbox, People
 from .wiersze import Poems
+
+logger = logging.getLogger("kompan.rozmowa")
 
 PROMPT = (Path(__file__).parent / "prompty" / "rozmowa.md").read_text(encoding="utf-8")
 SUMMARY_PROMPT = (Path(__file__).parent / "prompty" / "streszczenie.md").read_text(encoding="utf-8")
@@ -863,8 +866,8 @@ class Kompan:
             if self.narrator and text:
                 try:
                     self.narrator.recording(text)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as error:  # noqa: BLE001
+                    logger.warning("recording failed chars=%s kind=%s", len(text), type(error).__name__)
 
     def record_message(self, message: dict) -> None:
         """A new message: all its screens recorded at once (the service's loop)."""
@@ -942,6 +945,17 @@ class Kompan:
 
 
 class Conversation:
+    @property
+    def status(self) -> str:
+        return self._status
+
+    @status.setter
+    def status(self, value: str) -> None:
+        old = getattr(self, "_status", None)
+        self._status = value
+        if old is not None and old != value:
+            logger.info("state id=%s from=%s to=%s", self.id, old, value)
+
     def __init__(self, directory: Path, kompan: Kompan):
         self.id = directory.name
         self.directory = directory
@@ -1182,6 +1196,7 @@ class Conversation:
                 narrator.recording(text)
             except Exception as error:  # noqa: BLE001
                 self.log.write("blad_nagrania", tekst=text, blad=f"{type(error).__name__}: {error}")
+                logger.warning("recording failed id=%s chars=%s kind=%s", self.id, len(text), type(error).__name__)
 
     # --- what the summary needs -----------------------------------------
 
@@ -1553,6 +1568,10 @@ class Conversation:
         received = self.kompan.correspondence.received()  # the oldest first
         asked, sender = asks_for_mail(option, question, list(dict.fromkeys(writer(m) for m in received)))
         if not asked:
+            if OPEN_MAIL.search(option) and (MAIL_WORD.search(option) or MAIL_WORD.search(question)):
+                # Looks like "read the message" but no message was recognised (without the choice itself)
+                logger.warning("open mail not recognised id=%s chars=%s received=%s", self.id, len(option),
+                               len(received))
             return None
         if " od " in option:
             received = [m for m in received if writer(m) == sender]
@@ -1561,7 +1580,10 @@ class Conversation:
         new = [m for m in received if m["stan"] == NEW_MAIL]
         waiting = [m for m in received if m["stan"] == MAIL_WAITING]
         # The oldest new one, else the last one put off, else the last one at all
-        return (new or waiting[-1:] or received[-1:] or [None])[0]
+        found = (new or waiting[-1:] or received[-1:] or [None])[0]
+        if found is None:
+            logger.warning("open mail asked, none found id=%s sender_said=%s", self.id, bool(sender))
+        return found
 
     def _open_mail(self, message: dict, choice: str) -> None:
         """The user chose to read it: at once, no question and no AI."""

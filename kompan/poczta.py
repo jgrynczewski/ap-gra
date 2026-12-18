@@ -33,8 +33,10 @@ import email
 import email.policy
 import imaplib
 import json
+import logging
 import re
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from email.utils import getaddresses, make_msgid, parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
@@ -44,6 +46,8 @@ from typing import Callable
 
 from engine.log import Log
 from engine.screen import LINE_CHARS, MAX_LINES, text_lines
+
+logger = logging.getLogger("kompan.poczta")
 
 IMAP_HOST, IMAP_PORT, IMAP_TIMEOUT = "imap.gmail.com", 993, 30
 CHECK = 60  # [s] how often the mailbox is checked
@@ -501,6 +505,7 @@ def parse(raw: bytes) -> dict:
     else:  # nothing above the quote: the answer may be below it
         text = strip_quotes(html_text(html or "")) or strip_quotes(html_text(html or "", quotes=True))
     history = quote_history(body if body is not None else html_text(html or "", quotes=True))
+    raw_chars = len((body if body is not None else html_text(html or "", quotes=True)).strip())
     references = " ".join(str(mail.get(h, "")) for h in ("In-Reply-To", "References"))
     # Who else got it (To, Cc) - without the sender; Kompan's own address goes in receive()
     others, seen = [], {address.lower()}
@@ -518,7 +523,8 @@ def parse(raw: bytes) -> dict:
             "zalaczniki": attachments, "potwierdzony": sender_confirmed(mail, address), "inni": others,
             "historia": history,
             "automat": automatic(mail) or no_reply(address), "bez_odpowiedzi": no_reply(address),
-            "zwrot": bounce(mail, address, re.findall(r"<[^>]+>", references))}
+            "zwrot": bounce(mail, address, re.findall(r"<[^>]+>", references)),
+            "raw_chars": raw_chars}  # only for the technical log, not stored
 
 
 def bounced_names(sent: dict, address: str) -> list[str]:
@@ -664,6 +670,7 @@ class Correspondence:
         name, known = self.sender(mail)
         with self._lock:
             if mail["message_id"] and any(m.get("message_id") == mail["message_id"] for m in self._all()):
+                logger.debug("mail already here")
                 return None  # already here
             parent = self._topic_of(mail)
             original = self._sent_one(mail["zwrot"]["message_id"]) if mail["zwrot"] else None
@@ -700,6 +707,13 @@ class Correspondence:
         self.log.write("mail_przyjety", id=message["id"], osoba=name, adres=mail["adres"], z_listy=known,
                        potwierdzony=mail["potwierdzony"], automat=mail["automat"],
                        bez_odpowiedzi=mail["bez_odpowiedzi"], temat=message["temat"])
+        logger.info("new mail id=%s chars=%s raw_chars=%s attachments=%s history=%s from_list=%s automatic=%s "
+                    "bounce=%s thread=%s", message["id"], len(message["tresc"]), mail["raw_chars"],
+                    len(message["zalaczniki"]), len(message["historia"]), known, mail["automat"],
+                    bool(mail["zwrot"]), "joined" if parent else "new")
+        if mail["raw_chars"] and not message["tresc"].strip():
+            # A week of "empty" messages went unnoticed once (the answer below the quote)
+            logger.warning("mail text empty after strip_quotes id=%s raw_chars=%s", message["id"], mail["raw_chars"])
         if mail["zwrot"]:
             self.log.write("zwrot", id=message["id"], wiadomosc=original["id"] if original else "",
                            message_id=mail["zwrot"]["message_id"], status=mail["zwrot"]["status"],
@@ -865,21 +879,29 @@ class Checker:
         self.error: dict | None = None
 
     def check(self) -> None:
+        new = []
+
         def handle(raw: bytes) -> None:
             message = self.correspondence.receive(raw)
+            if message:
+                new.append(message["id"])
             if message and self.on_new:
                 self.on_new(message)
 
+        start = time.monotonic()
         try:
             self.fetch(handle)
         except Exception as error:  # noqa: BLE001 - no internet, wrong password, ...
             self.correspondence.log.write("poczta_blad", blad=f"{type(error).__name__}: {error}")
+            # The message may hold an address - only its kind here
+            logger.warning("mailbox check failed kind=%s new=%s", type(error).__name__, len(new))
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
             self.error = {"since": self.error["since"] if self.error else now, "at": now,
                           "kind": type(error).__name__}
             return
         self.checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self.error = None
+        logger.debug("mailbox checked new=%s ms=%s", len(new), round((time.monotonic() - start) * 1000))
 
     def forever(self) -> None:
         stop = threading.Event()

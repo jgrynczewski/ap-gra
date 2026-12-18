@@ -13,12 +13,18 @@ from __future__ import annotations
 
 import functools
 import json
+import logging
 import os
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from collections.abc import Callable
 
 from engine.log import Log
+
+# docker logs: one line per answer or error, without any text (engine/logs.py).
+# Retries of the SDK are logged by its own logger (anthropic._base_client).
+logger = logging.getLogger("ai")
 
 MODEL = os.environ.get("AP_GRA_MODEL", "claude-opus-5-5")
 # Questions are short - medium is enough and keeps the wait short
@@ -75,6 +81,18 @@ def error_kind(error: AIError) -> str:
     if cause is not None and "credit balance" in str(cause).lower():
         return "no_credit"
     return type(cause or error).__name__
+
+
+def _usage_line(purpose: str, start: float, response) -> None:
+    usage = response.usage
+    logger.info("answer purpose=%s model=%s ms=%s in=%s out=%s cache_read=%s stop=%s", purpose, response.model,
+             round((time.monotonic() - start) * 1000), usage.input_tokens, usage.output_tokens,
+             getattr(usage, "cache_read_input_tokens", None), response.stop_reason)
+
+
+def _error_line(purpose: str, start: float, error: AIError) -> None:
+    logger.error("failed purpose=%s ms=%s error_kind=%s", purpose, round((time.monotonic() - start) * 1000),
+              error_kind(error))
 
 
 def _now() -> str:
@@ -147,6 +165,7 @@ class AI:
             "fallbacks": "default",
         }
         log.write("ai_zapytanie", cel=purpose, zapytanie=request)
+        start = time.monotonic()
         try:
             with self.client.beta.messages.stream(**request) as stream:
                 if cancelled:
@@ -154,13 +173,18 @@ class AI:
                         if cancelled():
                             # Leaving the with closes the connection - the API stops generating
                             self._cancelled(log, purpose, stream)
+                            logger.info("cancelled purpose=%s ms=%s", purpose,
+                                        round((time.monotonic() - start) * 1000))
                             raise AICancelled("odpowiedź niepotrzebna (przerwana)")
                 response = stream.get_final_message()
         except AICancelled:
             raise
         except Exception as error:  # noqa: BLE001 - every failure is logged, then reported
             log.write("ai_blad", cel=purpose, blad=f"{type(error).__name__}: {error}")
-            raise AIError(f"{type(error).__name__}: {error}", offline=offline(error)) from error
+            failure = AIError(f"{type(error).__name__}: {error}", offline=offline(error))
+            failure.__cause__ = error
+            _error_line(purpose, start, failure)
+            raise failure from error
 
         # After a fallback mid-answer the text before the switch is a partial
         # answer of the first model - only the text after the last switch counts
@@ -177,6 +201,7 @@ class AI:
                   tokeny={"wejscie": usage.input_tokens, "wyjscie": usage.output_tokens,
                           "z_pamieci": getattr(usage, "cache_read_input_tokens", None),
                           "do_pamieci": getattr(usage, "cache_creation_input_tokens", None)})
+        _usage_line(purpose, start, response)
         if self.on_usage:
             self.on_usage(response.model, usage)
         if response.stop_reason == "refusal":
@@ -186,6 +211,7 @@ class AI:
         try:
             return json.loads(text)
         except json.JSONDecodeError as error:
+            logger.warning("answer not JSON purpose=%s chars=%s", purpose, len(text))
             raise AIError(f"odpowiedź AI to nie JSON: {error}") from error
 
     def _cancelled(self, log: Log, purpose: str, stream) -> None:
@@ -231,12 +257,16 @@ class AI:
             "fallbacks": "default",
         }
         log.write("ai_zapytanie", cel=purpose, zapytanie=request)
+        start = time.monotonic()
         try:
             with self.client.beta.messages.stream(**request) as stream:
                 response = stream.get_final_message()
         except Exception as error:  # noqa: BLE001 - every failure is logged, then reported
             log.write("ai_blad", cel=purpose, blad=f"{type(error).__name__}: {error}")
-            raise AIError(f"{type(error).__name__}: {error}", offline=offline(error)) from error
+            failure = AIError(f"{type(error).__name__}: {error}", offline=offline(error))
+            failure.__cause__ = error
+            _error_line(purpose, start, failure)
+            raise failure from error
 
         # Only the text after the last search (or fallback) is the answer; the
         # text before it is "I will look it up"
@@ -259,6 +289,7 @@ class AI:
                           "z_pamieci": getattr(usage, "cache_read_input_tokens", None),
                           "do_pamieci": getattr(usage, "cache_creation_input_tokens", None)},
                   wyszukiwania=getattr(tools_used, "web_search_requests", None))
+        _usage_line(purpose, start, response)
         if self.on_usage:
             self.on_usage(response.model, usage)
         if response.stop_reason == "refusal":
@@ -266,5 +297,6 @@ class AI:
         if response.stop_reason in ("max_tokens", "pause_turn"):
             raise AIError(f"odpowiedź AI niedokończona ({response.stop_reason})")
         if not text.strip():
+            logger.warning("empty answer purpose=%s", purpose)
             raise AIError("pusta odpowiedź AI")
         return text.strip(), urls

@@ -40,6 +40,8 @@ COPY play.py .
 RUN python -m unittest discover -s tests -v
 
 FROM audio AS app
+ARG AP_GRA_COMMIT=""
+ENV AP_GRA_COMMIT=$AP_GRA_COMMIT
 # Port next to the IoT hub (8765) on the AP computer
 EXPOSE 8766
 CMD ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "8766"]

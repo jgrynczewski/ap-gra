@@ -33,6 +33,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from engine import logs
 from engine.game import Game, GameError
 from engine.log import Log
 from engine.scenario import ScenarioError, load
@@ -95,7 +96,9 @@ def all_games() -> dict[str, Game]:
     return games
 
 
+logs.setup("ap-gra", default_game=DEFAULT_GAME, games=len(GAMES))
 app = FastAPI(title="ap-gra", description=", ".join(g.scenario.title for g in GAMES.values()))
+logs.log_requests(app, "ap-gra")
 # The future browser front may be served from another origin; no cookies -
 # any origin is safe
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"],

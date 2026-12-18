@@ -1242,10 +1242,10 @@ class StudioPoemTest(unittest.TestCase):
     def test_a_failed_recording(self):
         """Piper without a model, a killed process: the poem goes out without the recording."""
         poem = {"id": "w1", "tytul": "Ulewa", "tekst": SAVED_POEM[1]}
-        with contextlib.redirect_stdout(io.StringIO()) as out:
+        with self.assertLogs("kompan.wiersze", "WARNING") as logged:
             found = studio_export(poem, BrokenNarrator())
         self.assertEqual(found, {"source": "w1", "title": "Ulewa", "text": SAVED_POEM[1], "audio": None})
-        self.assertIn("nie nagrano wiersza", out.getvalue())
+        self.assertIn("poem recording failed", logged.output[0])
 
     @unittest.skipIf(TestClient is None, "fastapi not installed")
     def test_api(self):
