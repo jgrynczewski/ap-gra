@@ -7,8 +7,10 @@ References headers (also two answers to a mail Kompan never got: a shared
 reference), without them by a reply subject ("Re: wyjazd") with someone in
 common; else a new mail starts a new topic. The earlier messages quoted in a
 mail are kept apart as "historia" (who, when, what), for a thread the user
-was added to halfway (ablelab-plany #89). Nothing is ever deleted: "Nie
-odpowiadam" only takes a message off the waiting list.
+was added to halfway (ablelab-plany #89). A thread with at least two
+writers besides the user (also from the quotes) is a conversation of many
+people: one entry in the list, one announcement, read in order. Nothing is
+ever deleted: "Nie odpowiadam" only takes a message off the waiting list.
 
 Kompan is the user's mailbox, not a gate (decision 2026-11-15): every mail
 in the inbox is taken, from anyone - also auto-replies ("I am on holiday" says
@@ -43,6 +45,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from secrets import token_hex
 from typing import Callable
+from zoneinfo import ZoneInfo
 
 from engine.log import Log
 from engine.screen import LINE_CHARS, MAX_LINES, text_lines
@@ -103,6 +106,14 @@ SUBJECT_DAYS = 14
 GENERAL_SUBJECTS = {"", "hej", "cześć", "czesc", "witam", "witaj", "pytanie", "info", "informacja", "wiadomość",
                     "wiadomosc", "zdjęcia", "zdjęcie", "list", "sprawa", "ważne", "pilne", "no subject",
                     "bez tematu", "(bez tematu)", "(no subject)"}
+
+
+# The history of a thread is shown only when Kompan has not got those mails: a
+# quoted message with the author and the time (± HISTORY_MATCH) of a saved
+# one, or the same beginning, is one the user has read already
+HISTORY_MATCH = timedelta(minutes=10)
+HISTORY_SAME_START = 40  # characters
+ZONE = ZoneInfo("Europe/Warsaw")
 
 
 def _now() -> str:
@@ -547,6 +558,27 @@ def bounce_news(message: dict) -> str:
     return f"Twoja wiadomość do: {', '.join(bounced['do'])} {'jeszcze ' if bounced['opoznienie'] else ''}nie doszła."
 
 
+def _same_name(one, other) -> bool:
+    """The same first word (case aside): "Tomek Nowak" and "Tomek"; not quite sure - for quotes only."""
+    one, other = (str(n or "").split()[:1] for n in (one, other))
+    return bool(one and other and one[0].lower() == other[0].lower())
+
+
+def names_and(names: list[str], shown: int = 3) -> str:
+    """ "Mama", "Mama i Tomek", "Mama, Tomek i Ania", "Mama, Tomek i 3 inne osoby"."""
+    if len(names) > shown:
+        rest = len(names) - shown + 1
+        other = ("1 inna osoba" if rest == 1 else f"{rest} inne osoby"
+                 if rest % 10 in (2, 3, 4) and rest % 100 not in (12, 13, 14) else f"{rest} innych osób")
+        names = names[:shown - 1] + [other]
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} i {names[-1]}"
+
+
+def group_news(topic: str, names: list[str], count: int) -> str:
+    """ "Rozmowa: Wyjazd w sobotę. Piszą: Mama, Tomek i Ania. Nowe wiadomości: 5." """
+    return f"Rozmowa: {topic}. Piszą: {names_and(names)}. Nowe wiadomości: {count}."
+
+
 def attachments_text(attachments: list[dict]) -> str:
     if not attachments:
         return ""
@@ -685,7 +717,10 @@ class Correspondence:
                        "czas_nadania": mail["czas"],
                        # For the thread of many people (ablelab-plany #89): every reference, and the
                        # earlier messages from the quote (also those that never came to Kompan)
-                       "odnosniki": list(dict.fromkeys(mail["odnosniki"])), "historia": mail["historia"]}
+                       "odnosniki": list(dict.fromkeys(mail["odnosniki"])), "historia": mail["historia"],
+                       # The name from the From header: a quote without an address names the
+                       # writer this way ("Anna Kowalska"), not as on the list ("Mama")
+                       "from_name": mail["nazwa"]}
             if parent and parent["kierunek"] == TO:
                 # What the user wrote, to remind it before the reply (the screens are recorded now)
                 message["odpowiedz_na"] = {"czas": parent["czas"], "tresc": parent["tresc"]}
@@ -758,19 +793,33 @@ class Correspondence:
         return [m for m in self._all() if m["kierunek"] == FROM and m["stan"] == WAITING]
 
     def people_list(self) -> list[dict]:
-        """[{"osoba", "nowe", "ostatnia"}]: with new messages first, then by the last message."""
+        """[{"osoba", "nowe", "ostatnia"}]: with new messages first, then by the last message.
+        A conversation of many people is one entry of its own, named by its people
+        ("Mama, Tomek i Ania"), with "temat_id" - not repeated at each of them."""
+        everything = self._all()
+        groups = self._groups(everything)
         by_person: dict[str, dict] = {}
-        for message in self._all():
-            entry = by_person.setdefault(message["osoba"], {"osoba": message["osoba"], "nowe": 0, "ostatnia": ""})
+        for message in everything:
+            topic_id = message["temat_id"]
+            if topic_id in groups:
+                key = f"\0{topic_id}"
+                entry = by_person.setdefault(key, {"osoba": names_and(groups[topic_id]), "temat_id": topic_id,
+                                                   "nowe": 0, "ostatnia": ""})
+            else:
+                entry = by_person.setdefault(message["osoba"], {"osoba": message["osoba"], "nowe": 0,
+                                                                "ostatnia": ""})
             entry["nowe"] += message["kierunek"] == FROM and message["stan"] in (NEW, WAITING)
             entry["ostatnia"] = max(entry["ostatnia"], message["czas"])
         return sorted(by_person.values(), key=lambda e: (e["nowe"] > 0, e["ostatnia"]), reverse=True)
 
     def topics(self, person: str) -> list[dict]:
-        """[{"temat_id", "temat", "nowe", "ostatnia"}] of a person, the freshest first."""
+        """[{"temat_id", "temat", "nowe", "ostatnia"}] of a person, the freshest first
+        (without the conversations of many people - they have their own entry)."""
+        everything = self._all()
+        groups = self._groups(everything)
         by_topic: dict[str, dict] = {}
-        for message in self._all():
-            if message["osoba"] != person:
+        for message in everything:
+            if message["osoba"] != person or message["temat_id"] in groups:
                 continue
             entry = by_topic.setdefault(message["temat_id"], {"temat_id": message["temat_id"],
                                                               "temat": message["temat"], "nowe": 0, "ostatnia": ""})
@@ -786,13 +835,155 @@ class Correspondence:
         """The newest message from the person in a topic (what a reply answers)."""
         return next((m for m in self.topic(topic_id) if m["kierunek"] == FROM), None)
 
+    # --- a conversation of many people (ablelab-plany #89) -----------------------
+
+    def _authors(self, messages: list[dict]) -> list[tuple[str, str]]:
+        """[(key, name)] of who wrote in a thread besides the user, in order:
+        the received messages, then the authors from the quotes (named as in
+        the quote - never confirmed, like someone outside the list)."""
+        found: dict[str, str] = {}
+        writers = []
+        for message in messages:
+            if message["kierunek"] == FROM and not message.get("zwrot"):
+                found.setdefault(message["email"].lower(), message["osoba"])
+                writers += [message["osoba"], message.get("from_name")]
+        # One writer and nobody else in To / Cc: an ordinary exchange. Its quotes may name the
+        # user in another way ("Radosław"), the writer's second address or the author of a
+        # forwarded mail - none of them takes part in it
+        if len(found) < 2 and not any(m.get("inni") for m in messages):
+            return list(found.items())
+        for message in messages:
+            for entry in message.get("historia") or []:
+                key = (entry.get("adres") or entry.get("kto") or "").lower()
+                if not key or key == self.own or key in found or self._is_user(entry):
+                    continue
+                # Without an address only a name that is not one of the writers ("Tomek Nowak"
+                # in an Outlook quote is "Tomek" from the list, or the name from their From)
+                if not entry.get("adres") and any(_same_name(entry.get("kto"), w) for w in writers):
+                    continue
+                found[key] = self._outside_name(entry.get("kto") or "", entry.get("adres") or "")
+        return list(found.items())
+
+    def _is_user(self, entry: dict) -> bool:
+        """A quoted message of the user (by the address, or the user's name)."""
+        try:
+            name = self.people.user() or ""
+        except (KeyError, TypeError):
+            name = ""
+        return bool(entry.get("adres") and entry["adres"] == self.own) or _same_name(entry.get("kto"), name)
+
+    def _groups(self, everything: list[dict]) -> dict[str, list[str]]:
+        """{temat_id: names} of the threads with at least two writers besides the user."""
+        topics: dict[str, list[dict]] = {}
+        for message in everything:
+            topics.setdefault(message["temat_id"], []).append(message)
+        groups = {}
+        for topic_id, messages in topics.items():
+            authors = self._authors(sorted(messages, key=lambda m: m["id"]))
+            if len(authors) >= 2:
+                groups[topic_id] = [name for _, name in authors]
+        return groups
+
+    def group(self, topic_id: str) -> list[str]:
+        """The names in a conversation of many people; [] - an ordinary topic."""
+        return self._groups([m for m in self._all() if m["temat_id"] == topic_id]).get(topic_id, [])
+
+    def thread(self, topic_id: str) -> list[dict]:
+        """The messages of a topic, the oldest first."""
+        return list(reversed(self.topic(topic_id)))
+
+    def _matches(self, entry: dict, message: dict) -> bool:
+        """A quoted message is this saved one: the same author and time, or the same beginning."""
+        if message["kierunek"] == TO:
+            same_author = entry.get("adres") == self.own or self._is_user(entry)
+        else:
+            same_author = (entry.get("adres") or "") == message["email"].lower() or any(
+                _same_name(entry.get("kto"), name) for name in (message["osoba"], message.get("from_name")))
+        if not same_author:
+            return False
+        start = " ".join((entry.get("tresc") or "").split())[:HISTORY_SAME_START].lower()
+        if start and start == " ".join(message["tresc"].split())[:HISTORY_SAME_START].lower():
+            return True
+        when = entry.get("kiedy") or ""
+        if "T" not in when:
+            return False
+        try:
+            quoted = datetime.fromisoformat(when)
+            saved = datetime.fromisoformat(message.get("czas_nadania") or message["czas"]).astimezone(ZONE)
+        except ValueError:
+            return False
+        return abs(saved.replace(tzinfo=None) - quoted) <= HISTORY_MATCH
+
+    def missing_history(self, topic_id: str) -> list[dict]:
+        """The earlier messages of a thread the user never got (added halfway),
+        from the quotes, the oldest first: [{"kto", "kiedy", "tresc"}] - "kto"
+        the name to read. Shown when a reference points at a mail Kompan has not
+        got; without references at all - only the quotes of the first message."""
+        messages = self.thread(topic_id)
+        if not messages:
+            return []
+        known = {m["message_id"] for m in self._all() if m.get("message_id")}
+        references = [r for m in messages for r in m.get("odnosniki") or []]
+        if references:
+            if all(r in known for r in references):
+                return []
+            sources = messages
+        else:
+            sources = messages[:1]
+        found, seen = [], set()
+        for message in sources:
+            for entry in message.get("historia") or []:
+                key = ((entry.get("adres") or entry.get("kto") or "").lower(), entry.get("kiedy"),
+                       " ".join((entry.get("tresc") or "").split())[:HISTORY_SAME_START])
+                if key in seen or any(self._matches(entry, m) for m in messages):
+                    continue
+                seen.add(key)
+                name = ("Ty" if self._is_user(entry) else
+                        self._outside_name(entry.get("kto") or "", entry.get("adres") or ""))
+                found.append({"kto": name, "kiedy": entry.get("kiedy"), "tresc": entry.get("tresc") or ""})
+        return found
+
+    def close_waiting(self, topic_id: str) -> None:
+        """A reply to a conversation of many people (or NIE ODPOWIADAM): everything in it is dealt with."""
+        for message in self.thread(topic_id):
+            if message["kierunek"] == FROM and message["stan"] in (NEW, WAITING):
+                self.update(message["id"], stan=CLOSED)
+
+    def everybody(self, topic_id: str, besides: str = "") -> list[dict]:
+        """[{"imie", "email"}] - everybody in a conversation of many people
+        (the received messages and who got them), without the user and `besides`."""
+        found: dict[str, dict] = {}
+        for message in self.thread(topic_id):
+            if message.get("zwrot"):
+                continue
+            if message["kierunek"] == FROM:
+                found.setdefault(message["email"].lower(), {"imie": message["osoba"], "email": message["email"]})
+            for other in message.get("inni") or []:
+                found.setdefault(other["email"].lower(), dict(other))
+        skip = {self.own, besides.lower(), ""}
+        return [p for key, p in found.items() if key not in skip]
+
     # --- announcements (AP's Notifier) ----------------------------------------
 
     def announcements(self, startup: bool) -> list[str]:
-        """What AP should say outside Kompan: each new message once; at the
-        start of AP also what still waits."""
+        """What AP should say outside Kompan: each new message once - a
+        conversation of many people once for all its new messages, and not
+        again while they are not read; at the start of AP also what still waits."""
         said = []
-        for message in self.new():
+        new = self.new()
+        groups = self._groups(self._all()) if new else {}
+        for topic_id, names in groups.items():
+            fresh = [m for m in new if m["temat_id"] == topic_id]
+            if not fresh or all(m["ogloszona"] for m in fresh):
+                continue
+            if not any(m["ogloszona"] for m in fresh):  # an unread announced one: no second announcement
+                said.append(f"{group_news(fresh[0]['temat'], names, len(fresh))} Przeczytasz ją w Kompanie.")
+            for message in fresh:
+                if not message["ogloszona"]:
+                    self.update(message["id"], ogloszona=True)
+        for message in new:
+            if message["temat_id"] in groups:
+                continue
             if not message["ogloszona"]:
                 if message.get("zwrot"):
                     said.append(f"{bounce_news(message)} Więcej w Kompanie.")
