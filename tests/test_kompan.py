@@ -1,7 +1,9 @@
 """Kompan (kompan/) with a fake AI - no internet, no key, no cost. The AI work
 runs synchronously, so a test reads the state right after an answer."""
 
+import contextlib
 import email.utils
+import io
 import json
 import os
 import sys
@@ -30,6 +32,7 @@ from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX,
 from kompan.rozmowa import DONT_SAVE, NEXT, SAVE, ZAPIS  # noqa: E402
 from kompan.rozmowa import FROM_LIST, LIST_ASK, LIST_NO_LETTERS, LISTA, NOT_LISTED  # noqa: E402
 from kompan.poczta import mail_lines  # noqa: E402
+from kompan.wiersze import spoken_poem, stanzas, studio_export  # noqa: E402
 from kompan.wiadomosci import SENT, WAITING, Gmail, People  # noqa: E402
 from kreator.ai import AI  # noqa: E402
 from test_kreator import FakeClient, response  # noqa: E402
@@ -1173,6 +1176,98 @@ USAGE = SimpleNamespace(input_tokens=1000, output_tokens=500, cache_creation_inp
 
 
 SAVED_POEM = ("Ulewa", "Deszcz bębni w parapet,\nszyba płacze za mnie.\n\nA ja patrzę spokojnie,\nbo to tylko woda.")
+
+
+class WavNarrator:
+    """A narrator that writes a short silent .wav, like Piper (16-bit mono)."""
+
+    def __init__(self):
+        self.cache = Path(tempfile.mkdtemp())
+        self.texts = []
+
+    def recording(self, text):
+        import wave
+
+        self.texts.append(text)
+        path = self.cache / f"{len(self.texts)}.wav"
+        with wave.open(str(path), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(22050)
+            wav.writeframes(bytes(22050))
+        return path
+
+
+class BrokenNarrator:
+    """Piper that fails (no model, a killed process)."""
+
+    def recording(self, text):
+        raise RuntimeError("piper: no model")
+
+
+class StudioPoemTest(unittest.TestCase):
+    """ablelab-plany #114: a poem ready to publish in AbleLab Studio."""
+
+    def test_stanzas(self):
+        self.assertEqual(stanzas("\n Raz,  \r\ndwa.\n\n\n\nTrzy\n  \ncztery.\n\n"), " Raz,\ndwa.\n\nTrzy\n\ncztery.")
+        self.assertEqual(stanzas(SAVED_POEM[1]), SAVED_POEM[1])
+
+    def test_spoken(self):
+        self.assertEqual(spoken_poem("Ulewa", "Deszcz."), "Ulewa.\n\nDeszcz.")
+        self.assertEqual(spoken_poem("Czy pada?", "Deszcz."), "Czy pada?\n\nDeszcz.")
+        self.assertEqual(spoken_poem(" ", "Deszcz."), "Deszcz.")
+        self.assertEqual(spoken_poem(" Letnia\n  ulewa ", "Deszcz."), "Letnia ulewa.\n\nDeszcz.")
+
+    def test_without_a_narrator(self):
+        poem = {"id": "w1", "tytul": " Ulewa ", "tekst": SAVED_POEM[1] + "\n\n\n"}
+        self.assertEqual(studio_export(poem), {"source": "w1", "title": "Ulewa", "text": SAVED_POEM[1],
+                                               "audio": None})
+
+    def test_with_the_narrator(self):
+        import base64
+
+        narrator = WavNarrator()
+        poem = {"id": "w1", "tytul": "Ulewa", "tekst": SAVED_POEM[1]}
+        found = studio_export(poem, narrator)
+        self.assertEqual(narrator.texts, [f"Ulewa.\n\n{SAVED_POEM[1]}"])
+        audio = base64.b64decode(found["audio"])
+        self.assertTrue(audio[:3] == b"ID3" or audio[0] == 0xFF, audio[:4])  # mp3
+        self.assertTrue((narrator.cache / "1.mp3").exists())  # kept next to the recording
+        self.assertEqual([p.name for p in narrator.cache.glob("*.part")], [])
+
+    def test_title_as_wicero_keeps_it(self):
+        poem = {"id": "w1", "tytul": " Letnia \n ulewa ", "tekst": "Deszcz."}
+        self.assertEqual(studio_export(poem)["title"], "Letnia ulewa")
+
+    def test_a_failed_recording(self):
+        """Piper without a model, a killed process: the poem goes out without the recording."""
+        poem = {"id": "w1", "tytul": "Ulewa", "tekst": SAVED_POEM[1]}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            found = studio_export(poem, BrokenNarrator())
+        self.assertEqual(found, {"source": "w1", "title": "Ulewa", "text": SAVED_POEM[1], "audio": None})
+        self.assertIn("nie nagrano wiersza", out.getvalue())
+
+    @unittest.skipIf(TestClient is None, "fastapi not installed")
+    def test_api(self):
+        kompan, _ = make()
+        kompan.narrator = WavNarrator()
+        poem, _ = kompan.poems.save(*SAVED_POEM, "rozmowa")
+        old = app.state.kompan
+        app.state.kompan = kompan
+        try:
+            api = TestClient(app)
+            found = api.get(f"/v1/kompan/wiersze/{poem['id']}/studio").json()
+            self.assertEqual((found["source"], found["title"], found["text"]), (poem["id"], *SAVED_POEM))
+            self.assertTrue(found["audio"])
+            self.assertEqual(api.get("/v1/kompan/wiersze/nie-ma/studio").status_code, 404)
+            self.assertEqual(api.get("/v1/kompan/wiersze/..%2F../studio").status_code, 404)
+            kompan.narrator = BrokenNarrator()
+            with contextlib.redirect_stdout(io.StringIO()):
+                broken = api.get(f"/v1/kompan/wiersze/{poem['id']}/studio")
+            self.assertEqual(broken.status_code, 200)
+            self.assertIsNone(broken.json()["audio"])
+        finally:
+            app.state.kompan = old
 
 
 class PoemsTest(unittest.TestCase):

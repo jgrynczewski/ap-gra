@@ -11,8 +11,10 @@ ANTHROPIC_API_KEY (the .env file of the ap-gra-kreator service).
 
 from __future__ import annotations
 
+import functools
 import json
 import os
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from collections.abc import Callable
 
@@ -62,6 +64,39 @@ def offline(error: Exception) -> bool:
     return isinstance(error, OSError)
 
 
+def error_kind(error: AIError) -> str:
+    """What went wrong, without any text of the conversation or of the API
+    answer (the health of a service, the alarm): "offline", "no_credit", or
+    the name of the error ("AuthenticationError", "AIError" - a refusal,
+    an answer cut off, not JSON)."""
+    if error.offline:
+        return "offline"
+    cause = error.__cause__
+    if cause is not None and "credit balance" in str(cause).lower():
+        return "no_credit"
+    return type(cause or error).__name__
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _tracked(method):
+    """The time of the last answer and of the last error (AI.last_ok, AI.last_error)."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        try:
+            result = method(self, *args, **kwargs)
+        except AICancelled:
+            raise
+        except AIError as error:
+            self.last_error = {"at": _now(), "kind": error_kind(error)}
+            raise
+        self.last_ok = _now()
+        return result
+    return wrapper
+
+
 def default_client():
     import anthropic
 
@@ -79,6 +114,8 @@ class AI:
         self.model = model
         self.effort = effort
         self.on_usage = on_usage  # on_usage(model, usage) after every answer (kompan/koszty.py)
+        self.last_ok: str | None = None  # since the start of the service
+        self.last_error: dict | None = None  # {"at", "kind"} - error_kind()
 
     @property
     def client(self):
@@ -86,6 +123,7 @@ class AI:
             self._client = default_client()
         return self._client
 
+    @_tracked
     def ask(self, log: Log, purpose: str, system: str | list[dict], messages: list[dict], schema: dict,
             effort: str | None = None, max_tokens: int = MAX_TOKENS,
             cancelled: Callable[[], bool] | None = None) -> dict:
@@ -175,6 +213,7 @@ class AI:
         if self.on_usage:
             self.on_usage(snapshot.model, partial)
 
+    @_tracked
     def search(self, log: Log, purpose: str, system: str, messages: list[dict], tools: list[dict],
                effort: str | None = None, max_tokens: int = MAX_TOKENS) -> tuple[str, list[str]]:
         """Like ask(), but with server tools (web search) and a plain text answer:
