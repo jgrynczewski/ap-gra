@@ -28,7 +28,10 @@ from engine.screen import MAX_LINES, PARAGRAPH_GAP, text_lines
 from kreator.ai import AI, AICancelled, AIError, no_credit, out_of_credit
 from kreator.rozmowa import audio_of, new_id
 
-from .koszty import Costs
+from .koszty import CONVERSATION, Costs
+from .skills import Outputs, SkillSettings, Skills
+from .skills.conversation import ConversationSkill
+from .skills.outputs import SaveOutput, SendOutput
 from .notatki import GUESS, MAX_NEW, NOTE_CHARS, REVIEW_MAX, USER, Notes, day
 from .poczta import (CLOSED, FROM, NEW as NEW_MAIL, TO, WAITING as MAIL_WAITING, Checker, Correspondence, no_reply,
                      mail_lines, parts, writer)
@@ -661,19 +664,20 @@ class Kompan:
                  run: Callable[[Callable[[], None]], None] = _thread, costs: Costs | None = None,
                  send: Callable[..., None] | None = None,
                  fetch: Callable[[Callable[[bytes], None]], None] | None = None,
-                 search_limit: int = 0, search_ai: AI | None = None):
+                 search_limit: int = 0, search_ai: AI | None = None,
+                 conversation_settings: SkillSettings | None = None):
         self.data = data
         self.ai = ai
         self.narrator = narrator  # tools.nagraj.Narrator or None (no recordings)
         self.audio_url = audio_url.rstrip("/")
         self.run = run
         self.costs = costs or Costs(data / "koszty.jsonl", limit)
-        self.ai.on_usage = self.costs.add
+        self.ai.on_usage = self.costs.for_skill(CONVERSATION)
         # Looking something up: searches a day (0 - off); its own AI, so another
         # model can be tried; the cost goes to the same daily limit
         self.search_limit = search_limit
         self.search_ai = search_ai or ai
-        self.search_ai.on_usage = self.costs.add
+        self.search_ai.on_usage = self.costs.for_skill(CONVERSATION)
         self.notes = Notes(data)
         # Messages: send(to, subject, body); without it (no Gmail) nothing is proposed
         self.people = People(data)
@@ -686,6 +690,10 @@ class Kompan:
         self.mailbox = Mailbox(self.correspondence, self.reply)
         self.checker = Checker(fetch, self.correspondence, self.record_message) if fetch else None
         self.poems = Poems(data)
+        # Skills and outputs (docs/kompan.md -> Umiejętności); today the conversation only
+        self.skills = Skills([ConversationSkill(self, conversation_settings or SkillSettings(
+            model=getattr(ai, "model", ""), effort=getattr(ai, "effort", "")))])
+        self.outputs = Outputs([SendOutput(self.outbox, self.people.user), SaveOutput(self.poems)])
         self.state = State(data, self.state_sources())
         self.conversations_dir = data / "rozmowy"
         self.conversations_dir.mkdir(parents=True, exist_ok=True)
@@ -976,7 +984,7 @@ class Kompan:
         means they stay in the conversation and it is tried again later."""
         with self._summary_lock:
             start = conversation.folded
-            if upto <= start or self.costs.over_limit() or out_of_credit(self.ai):
+            if upto <= start or self.costs.over_limit(CONVERSATION) or out_of_credit(self.ai):
                 return
             exchanges = "\n\n".join(conversation.exchange(step) for step in conversation.steps[start:upto])
             message = (f"{self.state_for_ai()}\n\n"
@@ -1089,7 +1097,7 @@ class Conversation:
         try:
             if before:
                 before()
-            if self.kompan.costs.over_limit():
+            if self.kompan.costs.over_limit(CONVERSATION):
                 with self._lock:
                     if generation == self._generation:
                         self.status = LIMIT
@@ -1405,7 +1413,7 @@ class Conversation:
 
     def _budget(self) -> str:
         """A few answers left today: the AI is told, so it can finish what is going on."""
-        left = self.kompan.costs.answers_left()
+        left = self.kompan.costs.answers_left(skill=CONVERSATION)
         if left is None or left > WARN_ANSWERS:
             return ""
         return BUDGET_LAST if left <= 1 else BUDGET.format(left)
@@ -2010,7 +2018,7 @@ class Conversation:
             working = self._working == self._generation and self._working is not None
             last = self.steps[-1] if self.steps else None
             if (self.status == LIMIT and last and last["wybor"] and AFTER_LIMIT not in last["wybor"]
-                    and not self.kompan.costs.over_limit()):
+                    and not self.kompan.costs.over_limit(CONVERSATION)):
                 # Yesterday's "few answers left" is not true any more - a new day, a new limit
                 stale = re.sub(BUDGET_PATTERN, "", last["wybor"]).replace(BUDGET_LAST, "")
                 last["wybor"] = f"{stale}{AFTER_LIMIT} {stamp()}"

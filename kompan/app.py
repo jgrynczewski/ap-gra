@@ -31,13 +31,19 @@ from .poczta import Inbox, writer
 from .wiersze import studio_export
 from .skrzynka import MAIL_BUTTON, POCZTA, ROZMOWA, announcement, postponed_news
 from .wiadomosci import Gmail
+from .koszty import CONVERSATION, Costs
+from .skills import SkillSettings, load_settings
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("AP_KOMPAN_DATA", ROOT / "dane-kompan"))
 MODELS = Path(os.environ.get("AP_GRA_MODELS", ROOT / "models"))
-MODEL = os.environ.get("AP_KOMPAN_MODEL", "claude-opus-5-5")
-EFFORT = os.environ.get("AP_KOMPAN_EFFORT", "medium")
+# The shared daily limit; each skill: AP_KOMPAN_<SKILL>_MODEL/_WYSILEK/_LIMIT_USD
+# (docs/kompan.md -> Umiejętności). The conversation defaults to the old names.
 LIMIT_USD = float(os.environ.get("AP_KOMPAN_LIMIT_USD", "5"))
+CONVERSATION_SETTINGS = load_settings(CONVERSATION, SkillSettings(
+    model=os.environ.get("AP_KOMPAN_MODEL", "claude-opus-5-5"), effort=os.environ.get("AP_KOMPAN_EFFORT", "medium")))
+MODEL = CONVERSATION_SETTINGS.model
+EFFORT = CONVERSATION_SETTINGS.effort
 # Looking something up on the internet: searches a day (0 - off) and the model
 # of the search (the same as the conversation unless set)
 SEARCH_LIMIT = int(os.environ.get("AP_KOMPAN_SZUKANIE_LIMIT", "10"))
@@ -91,11 +97,15 @@ async def lifespan(app: FastAPI):
     yield
 
 
-log = logs.setup("kompan", model=MODEL, effort=EFFORT, limit_usd=LIMIT_USD, search_limit=SEARCH_LIMIT,
+log = logs.setup("kompan", model=MODEL, effort=EFFORT, limit_usd=LIMIT_USD,
+                 conversation_limit_usd=CONVERSATION_SETTINGS.limit_usd, search_limit=SEARCH_LIMIT,
                  ai=configured(), mail=GMAIL.configured(), test=TEST)
 app = FastAPI(title="ap-gra-kompan", lifespan=lifespan)
 logs.log_requests(app, "kompan")
-app.state.kompan = Kompan(DATA, AI(model=MODEL, effort=EFFORT), _narrator(), AUDIO_URL, LIMIT_USD,
+COSTS = Costs(DATA / "koszty.jsonl", LIMIT_USD, skill_limits={
+    CONVERSATION: CONVERSATION_SETTINGS.limit_usd} if CONVERSATION_SETTINGS.limit_usd is not None else {})
+app.state.kompan = Kompan(DATA, AI(model=MODEL, effort=EFFORT), _narrator(), AUDIO_URL, LIMIT_USD, costs=COSTS,
+                          conversation_settings=CONVERSATION_SETTINGS,
                           send=GMAIL if GMAIL.configured() else None,
                           fetch=INBOX if GMAIL.configured() else None,
                           search_limit=SEARCH_LIMIT, search_ai=AI(model=SEARCH_MODEL, effort=EFFORT))
