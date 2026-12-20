@@ -27,11 +27,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-from .ai import AI, configured
+from .ai import AI, EFFORT, GAME_EFFORT, MODEL, configured
 from .limity import blocked
 from .rozmowa import INTERFACE, ZATWIERDZONA, Conversation, ConversationError, audio_of, new_id
 from .rysowanie import Painter
 from .tworzenie import Workshop
+from engine import logs
 from tools import liczniki
 
 LIMIT = "limit"  # POST /rozmowy: no conversation, the text says when the next game can be made
@@ -65,7 +66,7 @@ def record_interface(narrator) -> None:
         try:
             narrator.recording(text)
         except Exception as error:  # noqa: BLE001 - AP reads with its own voice then
-            print(f"kreator: nie nagrano {text!r}: {error}", flush=True)
+            log.warning("recording failed chars=%s kind=%s", len(text), type(error).__name__)
 
 
 @asynccontextmanager
@@ -78,7 +79,9 @@ async def lifespan(app: FastAPI):
     yield
 
 
+log = logs.setup("kreator", model=MODEL, effort=EFFORT, game_effort=GAME_EFFORT, ai=configured())
 app = FastAPI(title="ap-gra-kreator", lifespan=lifespan)
+logs.log_requests(app, "kreator")
 app.state.ai = AI()
 app.state.narrator = _narrator()
 app.state.run = None  # tests: run the AI work synchronously
@@ -130,7 +133,7 @@ def limit_view(text: str) -> dict:
         try:
             narrator.recording(text)  # a second or two, then from the cache
         except Exception as error:  # noqa: BLE001 - AP reads with its own voice then
-            print(f"kreator: nie nagrano {text!r}: {error}", flush=True)
+            log.warning("recording failed chars=%s kind=%s", len(text), type(error).__name__)
     return {"id": "", "status": LIMIT, "tekst": text, "audio": audio_of(narrator, text, AUDIO_URL),
             "opcje": [], "mozna_wrocic": False, "pytanie_nr": 0, "tytul": ""}
 

@@ -15,6 +15,7 @@ only the recent exchanges; older ones are folded into the summary.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 from datetime import datetime, timezone
@@ -24,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 from engine.log import Log
 from engine.screen import MAX_LINES, PARAGRAPH_GAP, text_lines
-from kreator.ai import AI, AICancelled, AIError
+from kreator.ai import AI, AICancelled, AIError, no_credit, out_of_credit
 from kreator.rozmowa import audio_of, new_id
 
 from .koszty import Costs
@@ -36,6 +37,8 @@ from .skrzynka import (ENOUGH, FORWARD, LATER, NEXT, NO_REPLY, REPLY, WRITE, CLO
 from .stan import Source, State, changes_text
 from .wiadomosci import SENT, Outbox, People
 from .wiersze import Poems
+
+logger = logging.getLogger("kompan.rozmowa")
 
 PROMPT = (Path(__file__).parent / "prompty" / "rozmowa.md").read_text(encoding="utf-8")
 SUMMARY_PROMPT = (Path(__file__).parent / "prompty" / "streszczenie.md").read_text(encoding="utf-8")
@@ -72,8 +75,11 @@ SCHEMA = {
             "temat": {"type": "string"},
             "dla": {"type": "array", "items": {"type": "string"}},
             # A poem (or song lyrics): longer, verse under verse, shown in parts
-            "wiersz": {"type": "boolean"}},
-            "required": ["pytanie", "powitanie", "tresc", "temat", "dla", "wiersz"],
+            "wiersz": {"type": "boolean"},
+            # A reply: the questions of the message this letter does not answer;
+            # with any left the message still waits (Conversation._send)
+            "unanswered": {"type": "array", "items": {"type": "string"}}},
+            "required": ["pytanie", "powitanie", "tresc", "temat", "dla", "wiersz", "unanswered"],
             "additionalProperties": False},
         # A finished poem to save (docs/kompan.md -> Wiersze); empty "tekst" - none
         "wiersz": {"type": "object", "properties": {
@@ -199,6 +205,22 @@ MAIL_LATER = " (Wiadomość od: {} odłożona na później.)"
 MAIL_POSTPONED = " (Czeka odłożona wiadomość od: {}.)"
 MAIL_CLOSED = " (Na wiadomość od: {} nie będzie odpowiedzi.)"
 MAIL_SHOWN = " (Wiadomość od: {} otwarta i pokazana.)"
+# With every question to the AI (after the notes): the messages without an answer
+MAIL_STATE = "Stan poczty (pewne): na odpowiedź czekają wiadomości. Najpierw one; nie proponuj wierszy.\n{}"
+MAIL_STATE_NONE = "Stan poczty (pewne): żadna wiadomość nie czeka na odpowiedź."
+MAIL_STATE_SHOWN = 6
+# A reply that answers only some questions of a message: the rest still waits
+QUESTION_CHARS = 120
+# The text next to a proposal is shown only after the letter went: "Układam list. Wyślij?" is confusing then
+ABOUT_SENDING = re.compile(r"^(?:nie )?wy[śs]lij|^popraw|^wysyłam|układam|wysłać (?:go|ją|to|tak|list)|czeka na", re.I)
+SHOWN_AFTER_SENDING = ("wypowiedz i opcje: gdy proponujesz list w polu przekaz, ta osoba zobaczy je dopiero PO jego "
+                       "wysłaniu; nie mogą mówić o układaniu ani wysyłaniu tego listu, tylko o tym, co dalej")
+LETTER_ANSWERS = 3  # more of them do not fit MESSAGE_CHARS
+MANY_QUESTIONS = ("\n(W tej wiadomości jest dużo pytań, a w jednym liście mieszczą się 3 odpowiedzi. Licz je. Po trzeciej "
+                  "nie zadawaj następnego pytania, tylko zapytaj, czy wysłać to, co już jest, z odpowiedzią do wyboru "
+                  "„Wyślijmy tyle, resztę później”. Po wysłaniu listu idziecie dalej, znowu po 3.)")
+QUESTIONS_LEFT = " (W wiadomości od: {} zostały pytania bez odpowiedzi: {}. Ta wiadomość dalej czeka.)"
+PARTLY_ANSWERED = "\n(Na część tej wiadomości odpowiedź już poszła. Bez odpowiedzi zostały pytania: {}.)"
 # An AI answer that asks to read a message ("Przeczytajmy wiadomość od Oli"):
 # the code opens it when it is chosen, whatever the AI does (asks_for_mail)
 OPEN_MAIL = re.compile(r"przeczyt|odczyt|otw[oó]rz|otwier|poka[żz]|zobacz", re.I)
@@ -341,12 +363,15 @@ INTERFACE = {
     "blad": "Coś poszło nie tak. Wróć albo zakończ.",
     "brak_internetu": "Nie mam połączenia z internetem. Za chwilę spróbuj jeszcze raz: Wróć albo zakończ.",
     "limit": "Na dziś muszę już kończyć. Wróćmy do tego jutro.",
+    "brak_srodkow": ("Na dziś nie mogę rozmawiać, bo skończyły się środki na AI. "
+                     "Wiadomości możesz czytać jak zwykle. Dałem znać, żeby to naprawić."),
 }
 
 # Statuses
 MYSLI = "mysli"  # the AI is working; AP shows "Myślę..." and asks again
 PYTANIE = "pytanie"
 BLAD = "blad"  # the AI failed; WRÓĆ shows the last question, coming back tries again
+# (out of credit: no WRÓĆ, the AI is not asked again for a while - kreator.ai.out_of_credit)
 LIMIT = "limit"  # the daily cost limit; coming back the next day tries again
 PRZEGLAD = "przeglad"  # the review of new entries, before the AI's question
 PRZEKAZ = "przekaz"  # passing something on: to whom, then Wyślij / Popraw / Nie wysyłaj
@@ -413,13 +438,25 @@ def private_word(query: str, names: list[str]) -> str:
     return ""
 
 
-def named_in(text: str, names: list[str]) -> list[str]:
+def sender_forms(part: str) -> set[str]:
+    """Also the short "od Ani", "od Mai". Only for the words right after "od":
+    elsewhere "ani" is an ordinary word."""
+    return name_forms(part) | ({part[:-2] + "i"} if len(part) >= 4 and part.endswith(("ia", "ja")) else set())
+
+
+def named_in(text: str, names: list[str], forms: Callable[[str], set[str]] = name_forms) -> list[str]:
     """The people named in a text, also inflected ("od Cioci Oli"); when some
     match with more words of the name ("Jan Nowak" among Jans) - only them."""
     words = set(re.findall(r"\w+", text.lower()))
-    scores = {name: sum(bool(words & name_forms(part)) for part in re.findall(r"\w+", name.lower()))
+    scores = {name: sum(bool(words & forms(part)) for part in re.findall(r"\w+", name.lower()))
               for name in names}
     best = max(scores.values(), default=0)
+    if not best:
+        # The AI may write the name the Polish way: "Mariusza" - Marius
+        plain = {word.replace("ł", "l") for word in words}
+        return [name for name in names if any(
+            len(part) >= 4 and word.startswith(part) and len(word) - len(part) <= 3
+            for part in re.findall(r"\w+", name.lower().replace("ł", "l")) for word in plain)]
     return [name for name, score in scores.items() if best and score == best]
 
 
@@ -432,7 +469,7 @@ def asks_for_mail(option: str, question: str, names: list[str]) -> tuple[bool, s
     about_mail = MAIL_WORD.search(option) or MAIL_WORD.search(question)
     _, said_from, sender = option.partition(" od ")
     if said_from and about_mail and (OPEN_MAIL.search(option) or BACK_TO_MAIL.search(option)):
-        found = named_in(sender, names)
+        found = named_in(sender, names, sender_forms)
         return len(found) == 1, found[0] if len(found) == 1 else ""
     # "Tak, przeczytajmy ją teraz": who wrote is in the question
     if (OPEN_MAIL.search(option) and (MAIL_WORD.search(option) or MAIL_IT.search(option) and about_mail)
@@ -557,6 +594,9 @@ def problems(answer: dict, people: list[str] = (), sent: list[str] = (),
             found.append(f"z propozycją sprawdzenia (pole szukaj) najwyżej {MAX_OPTIONS - 1} odpowiedzi do wyboru")
         if len(query) > QUERY_CHARS:
             found.append(f"pole szukaj.zapytanie: najwyżej {QUERY_CHARS} znaków")
+    if (answer["przekaz"]["tresc"].strip()
+            and (ABOUT_SENDING.search(answer["wypowiedz"]) or any(ABOUT_SENDING.search(o) for o in answer["opcje"]))):
+        found.append(SHOWN_AFTER_SENDING)
     return found
 
 
@@ -757,8 +797,26 @@ class Kompan:
         last = messages[-1]
         content = last["content"]
         blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
-        blocks.append({"type": "text", "text": f"Twoje notatki (pole zapamietaj):\n{self.notes.for_ai()}"})
+        blocks.append({"type": "text", "text": f"Twoje notatki (pole zapamietaj):\n{self.notes.for_ai()}\n\n"
+                                               f"{self.mail_for_ai()}"})
         return messages[:-1] + [{"role": last["role"], "content": blocks}]
+
+    def mail_for_ai(self) -> str:
+        """Whose messages still wait for an answer - they go before any other topic.
+        Without what nobody answers: automatic mails and bounces."""
+        waiting = [m for m in self.correspondence.new() + self.correspondence.postponed()
+                   if not (m.get("automat") or m.get("bez_odpowiedzi") or m.get("zwrot"))]
+        if not waiting:
+            return MAIL_STATE_NONE
+        waiting.sort(key=lambda m: ("?" not in m["tresc"], m["id"]))
+        lines = [f"- od: {writer(m)}, temat „{m['temat']}”, {day(m['czas'])}"
+                 + (", odpowiedź była tylko na część, zostały pytania: " + "; ".join(m["open_questions"])
+                    if m.get("open_questions") else ", jest w niej pytanie" if "?" in m["tresc"] else "")
+                 + (", odłożona na później" if m["stan"] == MAIL_WAITING else "")
+                 for m in waiting[:MAIL_STATE_SHOWN]]
+        if len(waiting) > MAIL_STATE_SHOWN:
+            lines.append(f"- i jeszcze {len(waiting) - MAIL_STATE_SHOWN}")
+        return MAIL_STATE.format("\n".join(lines))
 
     # --- conversations ----------------------------------------------------
 
@@ -860,8 +918,8 @@ class Kompan:
             if self.narrator and text:
                 try:
                     self.narrator.recording(text)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as error:  # noqa: BLE001
+                    logger.warning("recording failed chars=%s kind=%s", len(text), type(error).__name__)
 
     def record_message(self, message: dict) -> None:
         """A new message: all its screens recorded at once (the service's loop)."""
@@ -886,6 +944,9 @@ class Kompan:
         if message["kierunek"] != FROM:
             return WRITE_OPENING.format(**message) + others + (NO_GREETING if context["napisal"] else GREET)
         return (REPLY_OPENING.format(**message) + others + (NO_GREETING if context["napisal"] else GREET)
+                + (PARTLY_ANSWERED.format("; ".join(message["open_questions"]))
+                   if message.get("open_questions") and message["stan"] != CLOSED else "")
+                + (MANY_QUESTIONS if message["tresc"].count("?") > LETTER_ANSWERS else "")
                 + sender_notes(message))
 
     def forward_opening(self, message: dict) -> str:
@@ -915,7 +976,7 @@ class Kompan:
         means they stay in the conversation and it is tried again later."""
         with self._summary_lock:
             start = conversation.folded
-            if upto <= start or self.costs.over_limit():
+            if upto <= start or self.costs.over_limit() or out_of_credit(self.ai):
                 return
             exchanges = "\n\n".join(conversation.exchange(step) for step in conversation.steps[start:upto])
             message = (f"{self.state_for_ai()}\n\n"
@@ -936,6 +997,17 @@ class Kompan:
 
 
 class Conversation:
+    @property
+    def status(self) -> str:
+        return self._status
+
+    @status.setter
+    def status(self, value: str) -> None:
+        old = getattr(self, "_status", None)
+        self._status = value
+        if old is not None and old != value:
+            logger.info("state id=%s from=%s to=%s", self.id, old, value)
+
     def __init__(self, directory: Path, kompan: Kompan):
         self.id = directory.name
         self.directory = directory
@@ -972,6 +1044,7 @@ class Conversation:
         self._generation = 0  # bumped by WRÓĆ - older AI answers are dropped
         self._working: int | None = None  # the generation an AI work runs for
         self.offline = False  # the last failure (BLAD) was no internet - AP says so
+        self.no_credit = False  # the last failure (BLAD) was no credit for the AI - AP says so
         state = directory / "stan.json"
         if state.is_file():
             saved = json.loads(state.read_text(encoding="utf-8"))
@@ -988,6 +1061,7 @@ class Conversation:
             self.snapshot = saved.get("migawka")
             self.choosing = saved.get("lista")
             self.offline = saved.get("bez_internetu", False)
+            self.no_credit = saved.get("brak_srodkow", False)
 
     # --- the AI in the background ---------------------------------------
 
@@ -1022,6 +1096,14 @@ class Conversation:
                         self.log.write("limit_dzienny", usd=round(self.kompan.costs.today(), 4))
                         self._save()
                 return
+            if out_of_credit(self.kompan.ai):
+                # No credit a moment ago: the same error again, without asking the AI
+                with self._lock:
+                    if generation == self._generation:
+                        self.status, self.offline, self.no_credit = BLAD, False, True
+                        self.log.write("blad", blad="brak środków na AI (bez pytania AI)", brak_srodkow=True)
+                        self._save()
+                return
             if not self._search(generation):
                 return
             with self._lock:
@@ -1053,8 +1135,9 @@ class Conversation:
             with self._lock:
                 if generation == self._generation:
                     self.status = BLAD
-                    self.offline = error.offline
-                    self.log.write("blad", blad=str(error), bez_internetu=error.offline)
+                    self.offline, self.no_credit = error.offline, no_credit(error)
+                    self.log.write("blad", blad=str(error), bez_internetu=error.offline,
+                                   brak_srodkow=self.no_credit)
                     self._save()
                 elif isinstance(error, AICancelled):
                     self.log.write("odpowiedz_ai_pominieta", powod="użytkownik wrócił", przerwana=True)
@@ -1150,7 +1233,9 @@ class Conversation:
                                     "tresc": self._sent_text(proposal),
                                     "temat": proposal.get("temat", "").strip(),
                                     "dla": [name.strip() for name in proposal["dla"]],
-                                    "wiersz": bool(proposal.get("wiersz"))},
+                                    "wiersz": bool(proposal.get("wiersz")),
+                                    "unanswered": [q.strip()[:QUESTION_CHARS] for q in proposal.get("unanswered", [])
+                                                   if q.strip()]},
                         "wiersz": {"tytul": (answer.get("wiersz") or {}).get("tytul", "").strip(),
                                    "tekst": (answer.get("wiersz") or {}).get("tekst", "").strip()},
                         "szukaj": lookup,
@@ -1181,6 +1266,7 @@ class Conversation:
                 narrator.recording(text)
             except Exception as error:  # noqa: BLE001
                 self.log.write("blad_nagrania", tekst=text, blad=f"{type(error).__name__}: {error}")
+                logger.warning("recording failed id=%s chars=%s kind=%s", self.id, len(text), type(error).__name__)
 
     # --- what the summary needs -----------------------------------------
 
@@ -1340,7 +1426,8 @@ class Conversation:
             flow = {"etap": "potwierdz", "pytanie": proposal["pytanie"], "tresc": proposal["tresc"],
                     "powitanie": proposal.get("powitanie", ""), "dla": [n for n in everybody if n in meant] or [name],
                     "dla_modelu": proposal["dla"], "kandydaci": [name], "odbiorcy": [name], "strona": 0,
-                    "odpowiedz": True, "wiersz": bool(proposal.get("wiersz"))}
+                    "odpowiedz": True, "wiersz": bool(proposal.get("wiersz")),
+                    "unanswered": proposal.get("unanswered", [])}
             again = [n for n in everybody if n in self.fix_for]
             if len(everybody) > 1 and not again:
                 # The message went to more people: only the sender or everybody
@@ -1498,7 +1585,18 @@ class Conversation:
                                            message["temat"], {"temat_id": context["temat_id"],
                                                               "temat": context["temat"]}, others=others)
             if context["wiadomosc"]:
-                kompan.correspondence.update(context["wiadomosc"], stan=CLOSED)
+                left = flow.get("unanswered", [])
+                message = kompan.correspondence.update(context["wiadomosc"], stan=MAIL_WAITING if left else CLOSED,
+                                                       open_questions=left)
+                if left:
+                    # Answered in part: it still waits, and the next letter here goes to the same
+                    # topic. Not asked about by the code again in this conversation - the AI knows
+                    kompan.correspondence.update(message["id"], ogloszona=True, w_rozmowie=True,
+                                                 wspomniana_w=self.id, przypomniana_w=self.id)
+                    self.info += QUESTIONS_LEFT.format(writer(message), "; ".join(left))
+                    self.log.write("pytania_bez_odpowiedzi", id=message["id"], pytania=left)
+                    self.reply_to = kompan.reply_context(message)
+                    return queued
             self.reply_to = None
             return queued
         people = [kompan.people.find(name) for name in flow["odbiorcy"]]
@@ -1559,6 +1657,10 @@ class Conversation:
         received = self.kompan.correspondence.received()  # the oldest first
         asked, sender = asks_for_mail(option, question, list(dict.fromkeys(writer(m) for m in received)))
         if not asked:
+            if OPEN_MAIL.search(option) and (MAIL_WORD.search(option) or MAIL_WORD.search(question)):
+                # Looks like "read the message" but no message was recognised (without the choice itself)
+                logger.warning("open mail not recognised id=%s chars=%s received=%s", self.id, len(option),
+                               len(received))
             return None
         if " od " in option:
             received = [m for m in received if writer(m) == sender]
@@ -1567,7 +1669,10 @@ class Conversation:
         new = [m for m in received if m["stan"] == NEW_MAIL]
         waiting = [m for m in received if m["stan"] == MAIL_WAITING]
         # The oldest new one, else the last one put off, else the last one at all
-        return (new or waiting[-1:] or received[-1:] or [None])[0]
+        found = (new or waiting[-1:] or received[-1:] or [None])[0]
+        if found is None:
+            logger.warning("open mail asked, none found id=%s sender_said=%s", self.id, bool(sender))
+        return found
 
     def _open_mail(self, message: dict, choice: str) -> None:
         """The user chose to read it: at once, no question and no AI."""
@@ -1920,6 +2025,8 @@ class Conversation:
     def can_go_back(self) -> bool:
         if self.status in (PRZEGLAD, PRZEKAZ, CZYTANIE, ZAPIS, LISTA, LETTER):
             return False
+        if self.status == BLAD and self.no_credit:
+            return False  # going back would only lead to the same error
         active = len(self.steps) - self.folded
         return active >= 2 if self.status == PYTANIE else active >= 1
 
@@ -1987,9 +2094,17 @@ class Conversation:
                 "stale": self._buttons(self._fixed(), len(answers) + 1),
                 "mozna_wrocic": self.can_go_back(),
                 "tytul": self.title(),
-                # Why BLAD: "internet" - AP says there is no connection (text "brak_internetu")
-                "powod": "internet" if self.status == BLAD and self.offline else "",
+                # Why BLAD: "internet" - AP says there is no connection (text "brak_internetu"),
+                # "srodki" - no credit for the AI (text "brak_srodkow", only ZAKOŃCZ)
+                "powod": self._reason(),
             }
+
+    def _reason(self) -> str:
+        if self.status != BLAD:
+            return ""
+        if self.no_credit:
+            return "srodki"
+        return "internet" if self.offline else ""
 
     def _save(self) -> None:
         _write_json(self.directory / "stan.json", {
@@ -1998,5 +2113,6 @@ class Conversation:
             "poprawa": self.fix_for, "informacja": self.info, "odpowiedz_na": self.reply_to,
             "czytanie": self.reading, "wiersz": self.poem, "poprawiany_wiersz": self.fixing,
             "wysylany_wiersz": self.sending, "migawka": self.snapshot, "lista": self.choosing,
-            "bez_internetu": self.offline, "letter_closed": self.letter_closed,
+            "bez_internetu": self.offline, "brak_srodkow": self.no_credit,
+            "letter_closed": self.letter_closed,
             "kroki": self.steps})

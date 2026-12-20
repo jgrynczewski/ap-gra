@@ -49,6 +49,7 @@ echo "Kopia: $KOPIA ($(du -h "$KOPIA" | cut -f1))"
 
 # 4. Nowy kod i nowy obraz
 git pull --ff-only || przerwij "git pull się nie udał"
+AP_GRA_COMMIT=$(git rev-parse --short HEAD) && export AP_GRA_COMMIT
 docker compose build || przerwij "budowanie się nie udało"
 docker compose up -d
 

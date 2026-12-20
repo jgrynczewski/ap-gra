@@ -3,8 +3,12 @@
 Every message to and from the people on the list, by person and topic: what
 came by mail (read from Kompan's own Gmail by IMAP) and what Radek sent (stage
 4). A topic is a mail thread - replies are found by the In-Reply-To and
-References headers; a new mail from someone starts a new topic. Nothing is ever
-deleted: "Nie odpowiadam" only takes a message off the waiting list.
+References headers (also two answers to a mail Kompan never got: a shared
+reference), without them by a reply subject ("Re: wyjazd") with someone in
+common; else a new mail starts a new topic. The earlier messages quoted in a
+mail are kept apart as "historia" (who, when, what), for a thread the user
+was added to halfway (ablelab-plany #89). Nothing is ever deleted: "Nie
+odpowiadam" only takes a message off the waiting list.
 
 Kompan is the user's mailbox, not a gate (decision 2026-11-15): every mail
 in the inbox is taken, from anyone - also auto-replies ("I am on holiday" says
@@ -29,9 +33,11 @@ import email
 import email.policy
 import imaplib
 import json
+import logging
 import re
 import threading
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from email.utils import getaddresses, make_msgid, parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -40,6 +46,8 @@ from typing import Callable
 
 from engine.log import Log
 from engine.screen import LINE_CHARS, MAX_LINES, text_lines
+
+logger = logging.getLogger("kompan.poczta")
 
 IMAP_HOST, IMAP_PORT, IMAP_TIMEOUT = "imap.gmail.com", 993, 30
 CHECK = 60  # [s] how often the mailbox is checked
@@ -77,6 +85,24 @@ HEADER_BLOCK = re.compile(r"^(Od|From):\s")
 HEADER_NEXT = re.compile(r"^(Wysłano|Wysłane|Sent|Data|Date|Do|To|Temat|Subject):\s", re.I)
 SENT_FROM = re.compile(r"^(Wysłane z|Wysłano z|Sent from)\b.*$", re.I)
 SUBJECT_PREFIX = re.compile(r"^\s*((re|odp|fw|fwd|pd|przekaż|aw|wg)\s*:\s*)+", re.I)
+# The header of a quote: who wrote it and when
+QUOTE_FROM = re.compile(r"^(Od|From):\s*(.*)$", re.I)
+QUOTE_SENT = re.compile(r"^(Wysłano|Wysłane|Sent|Data|Date):\s*(.*)$", re.I)
+QUOTE_SEPARATOR = QUOTE_START[2:]  # "--- Original Message ---", "_____": the "Od:" block follows
+QUOTE_TIME = re.compile(r"\b(\d{1,2}):(\d{2})(?::\d{2})?\s*([AP]M)?", re.I)
+QUOTE_NAME_BEFORE = re.compile(r"^(,|o|at|użytkownik|user)\s+|^,", re.I)
+MONTHS = {"sty": 1, "jan": 1, "lut": 2, "feb": 2, "mar": 3, "kwi": 4, "apr": 4, "maj": 5, "may": 5, "cze": 6,
+          "jun": 6, "lip": 7, "jul": 7, "sie": 8, "aug": 8, "wrz": 9, "sep": 9, "paź": 10, "paz": 10, "oct": 10,
+          "lis": 11, "nov": 11, "gru": 12, "dec": 12}
+HISTORY_DEPTH = 30  # quotes in quotes, at most
+HISTORY_CHARS = 20000  # of one earlier message
+# Joining a mail without In-Reply-To / References by its subject ("Re: wyjazd"
+# from another program): only a reply subject, not a general one, a shared
+# participant and a topic alive in the last days
+SUBJECT_DAYS = 14
+GENERAL_SUBJECTS = {"", "hej", "cześć", "czesc", "witam", "witaj", "pytanie", "info", "informacja", "wiadomość",
+                    "wiadomosc", "zdjęcia", "zdjęcie", "list", "sprawa", "ważne", "pilne", "no subject",
+                    "bez tematu", "(bez tematu)", "(no subject)"}
 
 
 def _now() -> str:
@@ -96,56 +122,94 @@ class _Text(HTMLParser):
 
     BREAKS = {"br", "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "blockquote"}
 
-    def __init__(self):
+    def __init__(self, quotes: bool = False):
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self.skip = 0
         self.quote = 0
+        self.quotes = quotes  # keep the quoted messages, each line with ">" per level
+        self.depth = 0  # blockquote levels
 
     def handle_starttag(self, tag, attrs):
         if tag in ("script", "style", "head"):
             self.skip += 1
         if tag == "blockquote" or (tag == "div" and "gmail_quote" in (dict(attrs).get("class") or "").split()):
             self.quote += 1  # quoted earlier messages
+        if tag == "blockquote":
+            self.depth += 1
         if tag in self.BREAKS:
-            self.parts.append("\n")
+            self.parts.append("\n" + "> " * self.depth * self.quotes)
 
     def handle_endtag(self, tag):
         if tag in ("script", "style", "head"):
             self.skip = max(0, self.skip - 1)
         if tag == "blockquote":
             self.quote = max(0, self.quote - 1)
+            self.depth = max(0, self.depth - 1)
         if tag in self.BREAKS:
-            self.parts.append("\n")
+            self.parts.append("\n" + "> " * self.depth * self.quotes)
 
     def handle_data(self, data):
-        if not self.skip and not self.quote:
-            self.parts.append(data)
+        if self.skip or (self.quote and not self.quotes):
+            return
+        # In a quote a line break of the HTML source is only a space (each line has its ">")
+        self.parts.append(data.replace("\n", " ") if self.quotes and self.depth else data)
 
 
-def html_text(html: str) -> str:
-    parser = _Text()
+def html_text(html: str, quotes: bool = False) -> str:
+    """quotes: also the quoted earlier messages, as in a plain text mail ("> " per level)."""
+    parser = _Text(quotes)
     parser.feed(html)
     text = "".join(parser.parts)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(line.strip() for line in text.splitlines()))
 
 
+def _lines(text: str) -> list[str]:
+    return text.replace("\r\n", "\n").replace("\xa0", " ").split("\n")
+
+
+def _quote_header(lines: list[str], i: int) -> int:
+    """How many lines from lines[i] make the header of a quoted earlier
+    message ("W dniu ... napisał(a):", "Od: ... Wysłano: ...", a separator);
+    0 - no quote starts here."""
+    stripped = lines[i].strip()
+    joined = " ".join(l.strip() for l in lines[i:i + 3])  # "W dniu ..." may wrap
+    if any(p.match(stripped) for p in QUOTE_START):
+        return 1
+    if stripped.startswith(("W dniu ", "On ")) and re.search(r"(napisał\S*|wrote)\s*:", joined):
+        return next((j - i + 1 for j in range(i, min(i + 3, len(lines)))
+                     if re.search(r"(napisał\S*|wrote)\s*:", lines[j])), min(3, len(lines) - i))
+    if QUOTE_DATE.match(stripped):
+        wrote = [j for j in range(i, min(i + 3, len(lines))) if QUOTE_WROTE.search(lines[j].strip())]
+        address = [j for j in range(i, min(i + 2, len(lines))) if QUOTE_EMAIL.search(lines[j])]
+        if wrote or address:
+            return (wrote or address)[0] - i + 1
+    if HEADER_BLOCK.match(stripped) and any(HEADER_NEXT.match(l.strip()) for l in lines[i + 1:i + 4]):
+        size = 1
+        while i + size < len(lines) and HEADER_NEXT.match(lines[i + size].strip()):
+            size += 1
+        return size
+    return 0
+
+
 def strip_quotes(text: str) -> str:
     """Only what the person wrote now: without the quoted earlier messages,
-    the signature and "Sent from my phone"."""
-    lines = text.replace("\r\n", "\n").replace("\xa0", " ").split("\n")
+    the signature and "Sent from my phone". The answer may also be below the
+    quote or between its lines, when the quoted lines have ">"; without ">"
+    nobody can tell where the quote ends, so everything below is dropped."""
+    lines = _lines(text)
     kept = []
+    skip_to = 0
     for i, line in enumerate(lines):
+        if i < skip_to:
+            continue
         stripped = line.strip()
-        joined = " ".join(l.strip() for l in lines[i:i + 3])  # "W dniu ..." may wrap
-        if any(p.match(stripped) for p in QUOTE_START) or (
-                stripped.startswith(("W dniu ", "On ")) and re.search(r"(napisał\S*|wrote)\s*:", joined)):
-            break
-        if QUOTE_DATE.match(stripped) and (any(QUOTE_EMAIL.search(l) for l in lines[i:i + 2]) or
-                                           any(QUOTE_WROTE.search(l.strip()) for l in lines[i:i + 3])):
-            break
-        if HEADER_BLOCK.match(stripped) and any(HEADER_NEXT.match(l.strip()) for l in lines[i + 1:i + 4]):
-            break
+        if size := _quote_header(lines, i):
+            below = next((l.strip() for l in lines[i + size:] if l.strip()), "")
+            if not below.startswith(">"):
+                break
+            skip_to = i + size
+            continue
         if stripped in ("--", "-- "):
             break
         if stripped.startswith(">") or SENT_FROM.match(stripped):
@@ -153,6 +217,102 @@ def strip_quotes(text: str) -> str:
         kept.append(line.rstrip())
     text = "\n".join(kept)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _quote_time(text: str) -> str | None:
+    """ "czw., 26 lis 2026 o 23:37" / "Thu, Nov 26, 2026 at 11:37 PM" / "26.11.2026 23:37"
+    -> "2026-11-26T23:37" (the sender's own time, no zone); "2026-11-26" without
+    the hour; None - not found."""
+    found = re.search(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", text)
+    if found:
+        year, month, day = (int(g) for g in found.groups())
+    else:
+        found = re.search(r"\b(\d{1,2})[./](\d{1,2})[./](\d{4})\b", text)
+        if found:
+            day, month, year = (int(g) for g in found.groups())
+        else:
+            year = re.search(r"\b(\d{4})\b", text)
+            month = next((MONTHS[w[:3]] for w in re.findall(r"[^\W\d_]+", text.lower()) if w[:3] in MONTHS
+                          and len(w) >= 3), None)
+            day = re.search(r"(?<![\d:])(\d{1,2})(?![\d:])", text)
+            if not (year and month and day):
+                return None
+            year, day = int(year.group(1)), int(day.group(1))
+    try:
+        when = datetime(year, month, day)
+    except ValueError:
+        return None
+    clock = QUOTE_TIME.search(text)
+    if not clock:
+        return when.strftime("%Y-%m-%d")
+    hour, minute, half = int(clock.group(1)), int(clock.group(2)), (clock.group(3) or "").upper()
+    hour = hour % 12 + (12 if half == "PM" else 0) if half else hour
+    if hour > 23 or minute > 59:
+        return when.strftime("%Y-%m-%d")
+    return when.replace(hour=hour, minute=minute).strftime("%Y-%m-%dT%H:%M")
+
+
+def _quote_author(header: list[str]) -> dict:
+    """{"kto", "adres", "kiedy"} from the header of a quote; None - not found.
+    The name as written in the quote (anyone can write anything there)."""
+    lines = [l.strip() for l in header if l.strip()]
+    sender = next((QUOTE_FROM.match(l).group(2) for l in lines if QUOTE_FROM.match(l)), None)
+    if sender is not None:  # "Od: Jan <jan@x.pl>" / "Wysłano: ..."
+        name, address = parseaddr(sender)
+        if "@" not in address:
+            name, address = sender, ""
+        sent = next((QUOTE_SENT.match(l).group(2) for l in lines if QUOTE_SENT.match(l)), "")
+        return {"kto": name.strip().strip('"').strip() or None, "adres": address.lower() or None,
+                "kiedy": _quote_time(sent)}
+    # "W dniu <date> <name> <address> napisał(a):" and the like
+    text = re.sub(r"\s+", " ", " ".join(lines))
+    text = re.sub(r"^(W dniu|On)\s+", "", text, flags=re.I)
+    text = re.sub(r"\s*(napisał\S*|napisała|pisze|wrote)\s*:\s*$", "", text, flags=re.I)
+    address = QUOTE_EMAIL.search(text)
+    if address:
+        text = text[:address.start()]
+    clocks = list(QUOTE_TIME.finditer(text))
+    years = list(re.finditer(r"\b\d{4}\b", text))
+    end = clocks[-1].end() if clocks else years[-1].end() if years else None
+    name = None
+    if end is not None:
+        name = QUOTE_NAME_BEFORE.sub("", text[end:].strip()).strip().strip('"').strip() or None
+    return {"kto": name, "adres": address.group(0)[1:-1].lower() if address else None,
+            "kiedy": _quote_time(text[:end] if end is not None else text)}
+
+
+def quote_history(text: str, depth: int = 0) -> list[dict]:
+    """The earlier messages quoted in a mail, the oldest first:
+    [{"kto", "adres", "kiedy", "tresc"}] - "kto" None when the header gives no
+    name. Without AI, the same patterns as strip_quotes: quotes in quotes by
+    the levels of ">" (Gmail) or by the next "Od: ... Wysłano:" block (Outlook)."""
+    lines = _lines(text)
+    start = next((i for i in range(len(lines)) if _quote_header(lines, i)), None)
+    if start is None or depth >= HISTORY_DEPTH:
+        return []
+    size = _quote_header(lines, start)
+    header = lines[start:start + size]
+    rest = lines[start + size:]
+    if any(p.match(lines[start].strip()) for p in QUOTE_SEPARATOR):  # the "Od:" block after the line
+        following = next((i for i, l in enumerate(rest) if l.strip()), None)
+        if following is not None and HEADER_BLOCK.match(rest[following].strip()):
+            block = _quote_header(rest, following)
+            header, rest = header + rest[following:following + block], rest[following + block:]
+    first = next((l.strip() for l in rest if l.strip()), "")
+    if first.startswith(">"):  # Gmail: the quote is the lines with ">", one level less
+        body = []
+        for line in rest:
+            if line.strip() and not line.lstrip().startswith(">"):
+                break
+            body.append(re.sub(r"^\s*>\s?", "", line))
+    else:  # Outlook, Gmail without ">": everything below the header
+        body = rest
+    body = "\n".join(body)
+    history = quote_history(body, depth + 1)
+    own = strip_quotes(body)[:HISTORY_CHARS]
+    if own:
+        history.append(dict(_quote_author(header), tresc=own))
+    return history
 
 
 def readable(text: str) -> str:
@@ -340,7 +500,12 @@ def parse(raw: bytes) -> dict:
             body = part.get_content()
         elif kind == "text/html" and html is None:
             html = part.get_content()
-    text = strip_quotes(body) if body is not None else strip_quotes(html_text(html or ""))
+    if body is not None:
+        text = strip_quotes(body)
+    else:  # nothing above the quote: the answer may be below it
+        text = strip_quotes(html_text(html or "")) or strip_quotes(html_text(html or "", quotes=True))
+    history = quote_history(body if body is not None else html_text(html or "", quotes=True))
+    raw_chars = len((body if body is not None else html_text(html or "", quotes=True)).strip())
     references = " ".join(str(mail.get(h, "")) for h in ("In-Reply-To", "References"))
     # Who else got it (To, Cc) - without the sender; Kompan's own address goes in receive()
     others, seen = [], {address.lower()}
@@ -356,8 +521,10 @@ def parse(raw: bytes) -> dict:
             "message_id": str(mail.get("Message-ID", "")).strip(),
             "odnosniki": re.findall(r"<[^>]+>", references), "czas": when, "tresc": text,
             "zalaczniki": attachments, "potwierdzony": sender_confirmed(mail, address), "inni": others,
+            "historia": history,
             "automat": automatic(mail) or no_reply(address), "bez_odpowiedzi": no_reply(address),
-            "zwrot": bounce(mail, address, re.findall(r"<[^>]+>", references))}
+            "zwrot": bounce(mail, address, re.findall(r"<[^>]+>", references)),
+            "raw_chars": raw_chars}  # only for the technical log, not stored
 
 
 def bounced_names(sent: dict, address: str) -> list[str]:
@@ -425,12 +592,43 @@ class Correspondence:
             self._store(message)
             return message
 
-    def _topic_of(self, references: list[str]) -> dict | None:
-        known = {m["message_id"]: m for m in self._all() if m.get("message_id")}
+    def _topic_of(self, mail: dict) -> dict | None:
+        """The message a new mail continues (its topic), or None - a new topic:
+        1. a reference = a known message;
+        2. a reference shared with a known message - two people answering a
+           mail Kompan never got (from before the user was added);
+        3. no references at all (another program): the same reply subject
+           ("Re: wyjazd", not a general one), a shared participant and the
+           topic's last message at most SUBJECT_DAYS old."""
+        everything = self._all()
+        references = mail["odnosniki"]
+        known = {m["message_id"]: m for m in everything if m.get("message_id")}
         for reference in reversed(references):  # the closest first
             if reference in known:
                 return known[reference]
-        return None
+        if references:
+            shared = [m for m in everything if set(m.get("odnosniki", [])) & set(references)]
+            return max(shared, key=lambda m: m["id"]) if shared else None
+        subject = mail["temat_maila"]
+        base = SUBJECT_PREFIX.sub("", subject).strip().lower()
+        if not SUBJECT_PREFIX.match(subject) or base in GENERAL_SUBJECTS or len(base) < 3:
+            return None
+        people = {mail["adres"], *(o["adres"] for o in mail["inni"])} - {self.own, ""}
+        since = (datetime.now(timezone.utc) - timedelta(days=SUBJECT_DAYS)).isoformat(timespec="seconds")
+        topics: dict[str, list[dict]] = {}
+        for message in everything:
+            topics.setdefault(message["temat_id"], []).append(message)
+        found = []
+        for messages in topics.values():
+            last = max(messages, key=lambda m: m["id"])
+            if last["czas"] < since or not any(
+                    SUBJECT_PREFIX.sub("", m.get("temat_maila") or "").strip().lower() == base for m in messages):
+                continue
+            taking = {m.get("email", "").lower() for m in messages} | {
+                o["email"].lower() for m in messages for o in m.get("inni", [])}
+            if people & taking:
+                found.append(last)
+        return max(found, key=lambda m: m["id"]) if found else None
 
     # --- adding --------------------------------------------------------------
 
@@ -472,8 +670,9 @@ class Correspondence:
         name, known = self.sender(mail)
         with self._lock:
             if mail["message_id"] and any(m.get("message_id") == mail["message_id"] for m in self._all()):
+                logger.debug("mail already here")
                 return None  # already here
-            parent = self._topic_of(mail["odnosniki"])
+            parent = self._topic_of(mail)
             original = self._sent_one(mail["zwrot"]["message_id"]) if mail["zwrot"] else None
             message = {"id": f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}-{token_hex(2)}", "kierunek": FROM,
                        "osoba": name, "email": mail["adres"], "message_id": mail["message_id"],
@@ -483,7 +682,10 @@ class Correspondence:
                        "temat": parent["temat"] if parent else title_of(mail["temat_maila"], mail["tresc"]),
                        "temat_maila": mail["temat_maila"], "tresc": mail["tresc"], "czas": _now(),
                        "zalaczniki": mail["zalaczniki"], "stan": NEW, "ogloszona": False, "w_rozmowie": False,
-                       "czas_nadania": mail["czas"]}
+                       "czas_nadania": mail["czas"],
+                       # For the thread of many people (ablelab-plany #89): every reference, and the
+                       # earlier messages from the quote (also those that never came to Kompan)
+                       "odnosniki": list(dict.fromkeys(mail["odnosniki"])), "historia": mail["historia"]}
             if parent and parent["kierunek"] == TO:
                 # What the user wrote, to remind it before the reply (the screens are recorded now)
                 message["odpowiedz_na"] = {"czas": parent["czas"], "tresc": parent["tresc"]}
@@ -505,6 +707,13 @@ class Correspondence:
         self.log.write("mail_przyjety", id=message["id"], osoba=name, adres=mail["adres"], z_listy=known,
                        potwierdzony=mail["potwierdzony"], automat=mail["automat"],
                        bez_odpowiedzi=mail["bez_odpowiedzi"], temat=message["temat"])
+        logger.info("new mail id=%s chars=%s raw_chars=%s attachments=%s history=%s from_list=%s automatic=%s "
+                    "bounce=%s thread=%s", message["id"], len(message["tresc"]), mail["raw_chars"],
+                    len(message["zalaczniki"]), len(message["historia"]), known, mail["automat"],
+                    bool(mail["zwrot"]), "joined" if parent else "new")
+        if mail["raw_chars"] and not message["tresc"].strip():
+            # A week of "empty" messages went unnoticed once (the answer below the quote)
+            logger.warning("mail text empty after strip_quotes id=%s raw_chars=%s", message["id"], mail["raw_chars"])
         if mail["zwrot"]:
             self.log.write("zwrot", id=message["id"], wiadomosc=original["id"] if original else "",
                            message_id=mail["zwrot"]["message_id"], status=mail["zwrot"]["status"],
@@ -664,17 +873,35 @@ class Checker:
         self.fetch = fetch
         self.correspondence = correspondence
         self.on_new = on_new  # e.g. recordings of the new message
+        # For the health of the service (the alarm): the last check that worked,
+        # and the failures since then - {"since", "at", "kind"}, without the message
+        self.checked_at: str | None = None
+        self.error: dict | None = None
 
     def check(self) -> None:
+        new = []
+
         def handle(raw: bytes) -> None:
             message = self.correspondence.receive(raw)
+            if message:
+                new.append(message["id"])
             if message and self.on_new:
                 self.on_new(message)
 
+        start = time.monotonic()
         try:
             self.fetch(handle)
         except Exception as error:  # noqa: BLE001 - no internet, wrong password, ...
             self.correspondence.log.write("poczta_blad", blad=f"{type(error).__name__}: {error}")
+            # The message may hold an address - only its kind here
+            logger.warning("mailbox check failed kind=%s new=%s", type(error).__name__, len(new))
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            self.error = {"since": self.error["since"] if self.error else now, "at": now,
+                          "kind": type(error).__name__}
+            return
+        self.checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.error = None
+        logger.debug("mailbox checked new=%s ms=%s", len(new), round((time.monotonic() - start) * 1000))
 
     def forever(self) -> None:
         stop = threading.Event()

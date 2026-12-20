@@ -21,7 +21,7 @@ from kreator.ai import AI, AIError  # noqa: E402
 from engine.log import Log  # noqa: E402
 from kreator.rozmowa import (BLAD, INNE_PROPOZYCJE, MYSLI, PODSUMOWANIE, PRZERWANA,  # noqa: E402
                              PYTANIE, ROZPOCZNIJ, ZATWIERDZONA, Conversation,
-                             ConversationError, problems)
+                             ConversationError, INTERFACE, problems)
 
 try:
     from fastapi.testclient import TestClient
@@ -240,6 +240,23 @@ class ConversationTest(unittest.TestCase):
         c.start()
         self.assertEqual(c.view()["status"], BLAD)
 
+    def test_no_credit(self):
+        """ablelab-plany #133: no credit - its own reason, no WRÓĆ, no second call to the AI."""
+        class BadRequestError(Exception):
+            pass
+
+        no_credit = BadRequestError("Your credit balance is too low to access the Anthropic API.")
+        c, client = conversation(Q1, no_credit)
+        c.start()
+        c.answer(1)
+        view = c.view()
+        self.assertEqual((view["status"], view["powod"], view["mozna_wrocic"]), (BLAD, "srodki", False))
+        other = Conversation(Path(tempfile.mkdtemp()) / "r2", c.ai, run=lambda work: work())
+        other.start()  # the same AI a moment later: not asked
+        self.assertEqual((other.view()["powod"], other.view()["mozna_wrocic"]), ("srodki", False))
+        self.assertEqual(len(client.calls), 2)
+        self.assertIn("brak_srodkow", INTERFACE)
+
     def test_late_answer_after_back_is_ignored(self):
         pending = []
         client = FakeClient(Q1, Q2)
@@ -392,6 +409,27 @@ class AiTest(unittest.TestCase):
         client = FakeClient(response(Q1, stop_reason="max_tokens"))
         with self.assertRaises(AIError):
             AI(client=client).ask(Log(Path(tempfile.mkdtemp()) / "l.jsonl"), "t", "s", [], {})
+
+    def test_last_answer_and_error(self):
+        """For the health of the service (ablelab-plany #105): times and the kind, no text."""
+        class BadRequestError(Exception):
+            pass
+
+        log = Log(Path(tempfile.mkdtemp()) / "l.jsonl")
+        ai = AI(client=FakeClient(BadRequestError("Your credit balance is too low to access the API"),
+                                  response(Q1, stop_reason="refusal"), Q1, ConnectionError("x")))
+        self.assertEqual((ai.last_ok, ai.last_error), (None, None))
+        for kind in ("no_credit", "AIError"):
+            with self.assertRaises(AIError):
+                ai.ask(log, "t", "s", [], {})
+            self.assertEqual(ai.last_error["kind"], kind)
+        self.assertIsNone(ai.last_ok)
+        ai.ask(log, "t", "s", [], {})
+        self.assertTrue(ai.last_ok >= ai.last_error["at"])
+        with self.assertRaises(AIError):
+            ai.search(log, "t", "s", [], [])
+        self.assertEqual(ai.last_error["kind"], "offline")
+        self.assertEqual(set(ai.last_error), {"at", "kind"})
 
 
 if __name__ == "__main__":

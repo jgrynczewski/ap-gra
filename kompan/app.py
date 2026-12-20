@@ -22,11 +22,13 @@ from pydantic import BaseModel
 
 from kreator.ai import AI, configured
 from kreator.rozmowa import audio_of
+from engine import logs
 from tools import liczniki
 
 from .notatki import GUESS
 from .rozmowa import INTERFACE, RETURN_LABEL, ConversationError, Conversation, Kompan
 from .poczta import Inbox, writer
+from .wiersze import studio_export
 from .skrzynka import MAIL_BUTTON, POCZTA, ROZMOWA, announcement, postponed_news
 from .wiadomosci import Gmail
 
@@ -71,7 +73,7 @@ def record_interface(narrator) -> None:
         try:
             narrator.recording(text)
         except Exception as error:  # noqa: BLE001 - AP reads with its own voice then
-            print(f"kompan: nie nagrano {text!r}: {error}", flush=True)
+            log.warning("interface recording failed chars=%s kind=%s", len(text), type(error).__name__)
 
 
 @asynccontextmanager
@@ -89,7 +91,10 @@ async def lifespan(app: FastAPI):
     yield
 
 
+log = logs.setup("kompan", model=MODEL, effort=EFFORT, limit_usd=LIMIT_USD, search_limit=SEARCH_LIMIT,
+                 ai=configured(), mail=GMAIL.configured(), test=TEST)
 app = FastAPI(title="ap-gra-kompan", lifespan=lifespan)
+logs.log_requests(app, "kompan")
 app.state.kompan = Kompan(DATA, AI(model=MODEL, effort=EFFORT), _narrator(), AUDIO_URL, LIMIT_USD,
                           send=GMAIL if GMAIL.configured() else None,
                           fetch=INBOX if GMAIL.configured() else None,
@@ -149,7 +154,23 @@ def health() -> dict:
             "poczta_czeka": len(kompan.correspondence.waiting()),
             "poczta_jest": bool(kompan.correspondence.people_list()),
             # Ready texts with recordings: the announcement at the entry and the WIADOMOŚCI button
-            **_mail_entry(kompan)}
+            **_mail_entry(kompan),
+            # For the alarm (tools/stan.py, ablelab-plany #105): technical only, no content
+            **_working(kompan)}
+
+
+def _working(kompan) -> dict:
+    """The last mailbox check that worked and the failures since then; the last
+    AI answer and the last AI error (the conversation and the search). Times -
+    ISO, UTC, since the start of the service; null - not yet / no mailbox."""
+    checker = kompan.checker
+    ais = [kompan.ai] + ([kompan.search_ai] if kompan.search_ai is not kompan.ai else [])
+    oks = [ai.last_ok for ai in ais if ai.last_ok]
+    errors = [ai.last_error for ai in ais if ai.last_error]
+    return {"mail_checked": checker.checked_at if checker else None,
+            "mail_error": checker.error if checker else None,
+            "ai_ok": max(oks) if oks else None,
+            "ai_error": max(errors, key=lambda e: e["at"]) if errors else None}
 
 
 def _mail_entry(kompan) -> dict:
@@ -205,6 +226,16 @@ def poem(pid: str) -> dict:
     if found is None:
         raise NotFound(f"Nie ma wiersza {pid!r}.")
     return found
+
+
+@app.get("/v1/kompan/wiersze/{pid}/studio")
+def poem_for_studio(pid: str) -> dict:
+    """A poem ready for AbleLab Studio: title, text and the narrator's mp3 (base64).
+    AP sends it to Wicero itself - nothing goes out from here."""
+    found = app.state.kompan.poems.get(pid)
+    if found is None:
+        raise NotFound(f"Nie ma wiersza {pid!r}.")
+    return studio_export(found, app.state.kompan.narrator)
 
 
 @app.post("/v1/kompan/wiersze/{pid}/usun")

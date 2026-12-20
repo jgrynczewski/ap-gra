@@ -1,0 +1,17 @@
+# A normal shutdown pauses the alarm (tools/stan.py --pause): the computer
+# switched off sends no mail. Stopped before the network goes down (After=).
+[Unit]
+Description=AbleLab: pauza alarmu przy wyłączaniu komputera
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=%i
+ExecStart=/bin/true
+ExecStop=/usr/bin/python3 /home/%i/ap-gra/tools/stan.py --pause
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

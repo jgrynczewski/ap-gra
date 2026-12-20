@@ -14,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from kompan.poczta import (CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAITING, Checker, Inbox,  # noqa: E402
-                           attachments_text, html_text, mail_lines, no_reply, parse, parts, sender_confirmed,
-                           strip_quotes, title_of)
+                           attachments_text, html_text, mail_lines, no_reply, parse, parts, quote_history,
+                           sender_confirmed, strip_quotes, title_of)
 from kompan.rozmowa import CZYTANIE, PRZEKAZ, PYTANIE, SEND, YES, asks_for_mail  # noqa: E402
 from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, FORWARD, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
                              POCZTA, REPLY, ROZMOWA, WRITE, announcement, names_short, pages,
@@ -78,6 +78,23 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(strip_quotes("OK\n\nOn Sun, Nov 15, 2026 at 6:40 PM Kompan wrote:\n> x"), "OK")
         self.assertEqual(strip_quotes("Jasne\n\nOd: Kompan\nWysłano: niedziela\nTemat: x\n\ntreść"), "Jasne")
         self.assertEqual(strip_quotes("Odpowiedź\n> cytat\n> cytat"), "Odpowiedź")
+
+    def test_answer_below_the_quote(self):
+        # The mail looked empty: the text was dropped together with the quote above it
+        header = "wt., 15 gru 2026 o 22:39 Kompan <k@gmail.com> napisał(a):"
+        self.assertEqual(strip_quotes(f"{header}\n\n> Mam wiersz.\n>\n>\n\n\nFajny wiersz.\n\nCo słychać?\n"),
+                         "Fajny wiersz.\n\nCo słychać?")
+        self.assertEqual(strip_quotes(f"Hej\n\n{header}\n> Pierwsze?\n\nTak.\n\n> Drugie?\n\nNie.\n-- \nJan"),
+                         "Hej\n\nTak.\n\nNie.")
+        self.assertEqual(strip_quotes(f"Tak!\n\n{header}\n> x\n> pon., 14 gru 2026 o 10:00 Jan <j@x.pl> "
+                                      "napisał(a):\n>> y"), "Tak!")
+        html = (f'<div dir="ltr"><br><div class="gmail_quote"><div class="gmail_attr">'
+                f'{header.replace("<", "&lt;").replace(">", "&gt;")}<br></div>'
+                '<blockquote class="gmail_quote">Mam wiersz.<br></blockquote><div>Fajny wiersz.</div></div></div>')
+        read = parse(mail(body=f"{header}\n\n> Mam wiersz.\n\nFajny wiersz.\n"))
+        self.assertEqual((read["tresc"], [h["tresc"] for h in read["historia"]]), ("Fajny wiersz.", ["Mam wiersz."]))
+        only_html = f"From: Jan <j@x.pl>\nSubject: x\nContent-Type: text/html; charset=utf-8\n\n{html}"
+        self.assertEqual(parse(only_html.encode("utf-8"))["tresc"], "Fajny wiersz.")
 
     def test_gmail_quote_without_w_dniu(self):
         # Gmail's own formats: a weekday first, "napisał:" at the end or on the next line
@@ -281,6 +298,33 @@ class CorrespondenceTest(unittest.TestCase):
         Checker(broken, kompan.correspondence).check()
         self.assertIn("poczta_blad", (kompan.data / "poczta.jsonl").read_text())
 
+    def test_checker_state(self):
+        """For the alarm (ablelab-plany #105): the last check that worked, failures since then."""
+        kompan, _, _ = setup()
+        works = [True]
+
+        def fetch(handle):
+            if not works[0]:
+                raise OSError("brak sieci: imap.example.com")
+
+        checker = Checker(fetch, kompan.correspondence)
+        self.assertEqual((checker.checked_at, checker.error), (None, None))
+        checker.check()
+        checked = checker.checked_at
+        self.assertTrue(checked)
+        works[0] = False
+        checker.check()
+        first = dict(checker.error)
+        self.assertEqual(set(first), {"since", "at", "kind"})
+        self.assertEqual(first["kind"], "OSError")  # not the message
+        checker.error["since"] = "2026-01-01T00:00:00+00:00"
+        checker.check()
+        self.assertEqual(checker.error["since"], "2026-01-01T00:00:00+00:00")  # since the first failure
+        self.assertEqual(checker.checked_at, checked)
+        works[0] = True
+        checker.check()
+        self.assertIsNone(checker.error)
+
 
 class FakeGmail:
     """An IMAP inbox: {uid: raw}, UIDNEXT, UIDVALIDITY; remembers every call."""
@@ -331,6 +375,90 @@ class FakeGmail:
 
     def search(self, *args):
         raise AssertionError("no UNSEEN search - old mail is never taken")
+
+
+class ThreadTest(unittest.TestCase):
+    """ablelab-plany #89, stage 1: the history from the quotes and one topic for one thread."""
+
+    GMAIL = ("Jadę!\n\nW dniu sob., 12 gru 2026 o 10:05 Tomek Nowak <tomek@example.com> napisał(a):\n"
+             "> To jedźmy w sobotę o 9.\n>\n"
+             "> W dniu pt., 11 gru 2026 o 20:00 Ania <ania@example.com> napisał(a):\n"
+             ">> Może wyjazd?\n>> -- \n>> Ania\n")
+    OUTLOOK = ("Tak.\n\n________________________________\nOd: Tomek Nowak <tomek@example.com>\n"
+               "Wysłano: sobota, 12 grudnia 2026 10:05\nDo: Ania\nTemat: Re: wyjazd\n\nTo jedźmy.\n\n"
+               "-----Original Message-----\nFrom: Ania\nSent: Friday, December 11, 2026 8:00 PM\n"
+               "Subject: wyjazd\n\nMoże wyjazd?\n")
+
+    def test_history_from_gmail_quotes(self):
+        self.assertEqual(quote_history(self.GMAIL), [
+            {"kto": "Ania", "adres": "ania@example.com", "kiedy": "2026-12-11T20:00", "tresc": "Może wyjazd?"},
+            {"kto": "Tomek Nowak", "adres": "tomek@example.com", "kiedy": "2026-12-12T10:05",
+             "tresc": "To jedźmy w sobotę o 9."}])
+
+    def test_history_from_outlook_blocks(self):
+        self.assertEqual(quote_history(self.OUTLOOK), [
+            {"kto": "Ania", "adres": None, "kiedy": "2026-12-11T20:00", "tresc": "Może wyjazd?"},
+            {"kto": "Tomek Nowak", "adres": "tomek@example.com", "kiedy": "2026-12-12T10:05", "tresc": "To jedźmy."}])
+
+    def test_history_without_a_name_and_without_quotes(self):
+        self.assertEqual(quote_history("Przyjdziesz?\n\nW dniu niedz. Kompan napisał:\n> stare"),
+                         [{"kto": None, "adres": None, "kiedy": None, "tresc": "stare"}])
+        self.assertEqual(quote_history("Thu, Nov 26, 2026 at 11:37 PM"), [])
+        self.assertEqual(quote_history("Tylko tyle.\n-- \nJan"), [])
+        self.assertEqual(quote_history("OK\n\nOn Sun, Nov 15, 2026 at 6:40 PM John <j@example.com> wrote:\n> x")[0]
+                         ["kiedy"], "2026-11-15T18:40")
+
+    def test_history_from_html(self):
+        html = ('<div dir="ltr">Jadę!</div><div class="gmail_quote">'
+                '<div class="gmail_attr">W dniu sob., 12 gru 2026 o 10:05 Tomek &lt;tomek@example.com&gt; '
+                'napisał(a):</div><blockquote class="gmail_quote">To jedźmy\nw sobotę.<br>'
+                '<div class="gmail_quote"><div class="gmail_attr">W dniu pt., 11 gru 2026 o 20:00 Ania '
+                '&lt;ania@example.com&gt; napisał(a):</div><blockquote>Może wyjazd?</blockquote></div>'
+                '</blockquote></div>')
+        self.assertEqual(html_text(html).strip(), "Jadę!")  # reading the mail: as before
+        self.assertEqual([(h["kto"], h["tresc"]) for h in quote_history(html_text(html, quotes=True))],
+                         [("Ania", "Może wyjazd?"), ("Tomek", "To jedźmy w sobotę.")])
+
+    def test_history_and_references_are_kept(self):
+        kompan, _, _ = setup()
+        message = kompan.correspondence.receive(mail(
+            sender="tomek@example.com", name="Tomek", subject="Re: wyjazd", body=self.GMAIL,
+            headers={"In-Reply-To": "<b@example.com>", "References": "<a@example.com> <b@example.com>"}))
+        self.assertEqual(message["odnosniki"], ["<b@example.com>", "<a@example.com>"])
+        self.assertEqual(message["tresc"], "Jadę!")
+        self.assertEqual([h["kto"] for h in message["historia"]], ["Ania", "Tomek Nowak"])
+
+    def test_answers_to_a_mail_kompan_never_got_are_one_topic(self):
+        kompan, _, _ = setup()
+        root = {"In-Reply-To": "<root@example.com>", "References": "<root@example.com>"}
+        first = kompan.correspondence.receive(mail(sender="tomek@example.com", name="Tomek",
+                                                   subject="Re: wyjazd", body="Jadę.", headers=root))
+        second = kompan.correspondence.receive(mail(sender="jurek@example.com", name="Jurek",
+                                                    subject="Re: wyjazd", body="Ja też.", headers=root))
+        self.assertEqual(second["temat_id"], first["temat_id"])
+        other = kompan.correspondence.receive(mail(sender="jurek@example.com", name="Jurek", subject="Re: wyjazd",
+                                                   body="Inny.", headers={"References": "<inny@example.com>"}))
+        self.assertNotEqual(other["temat_id"], first["temat_id"])  # other references: not by the subject
+
+    def test_without_headers_by_the_reply_subject(self):
+        kompan, _, _ = setup()
+        first = kompan.correspondence.receive(mail(subject="Wyjazd w sobotę", body="Jedziemy?",
+                                                   headers={"Cc": "Jurek <jurek@example.com>"}))
+        reply = kompan.correspondence.receive(mail(sender="jurek@example.com", name="Jurek",
+                                                   subject="Odp: Wyjazd w sobotę", body="Tak."))
+        self.assertEqual(reply["temat_id"], first["temat_id"])
+        # Without "Re:", with a general subject or nobody in common - a new topic
+        for sender, subject in (("jurek@example.com", "Wyjazd w sobotę"), ("jurek@example.com", "Re: Pytanie"),
+                                ("obcy@example.com", "Re: Wyjazd w sobotę")):
+            other = kompan.correspondence.receive(mail(sender=sender, name="X", subject=subject, body=subject))
+            self.assertNotEqual(other["temat_id"], first["temat_id"], subject)
+
+    def test_an_old_topic_is_not_joined_by_the_subject(self):
+        kompan, _, _ = setup()
+        first = kompan.correspondence.receive(mail(subject="Wyjazd w sobotę", body="Jedziemy?"))
+        kompan.correspondence.update(first["id"], czas="2026-01-01T10:00:00+00:00")
+        reply = kompan.correspondence.receive(mail(subject="Re: Wyjazd w sobotę", body="Tak."))
+        self.assertNotEqual(reply["temat_id"], first["temat_id"])
 
 
 class InboxTest(unittest.TestCase):
@@ -998,6 +1126,81 @@ def bounce_mail(original_id, status="5.7.1", action="failed", recipient="tomek@u
             f"{headers}--B--\n").encode()
 
 
+class MailFirstTest(unittest.TestCase):
+    """What people write goes before poems: the AI gets the waiting messages with every question."""
+
+    def test_waiting_messages_with_questions_first(self):
+        kompan, _, _ = setup()
+        self.assertIn("żadna wiadomość nie czeka", kompan.mail_for_ai())
+        kompan.correspondence.receive(mail(sender="jurek@example.com", name="Jurek", subject="Zdjęcia", body="Dzięki!"))
+        asked = kompan.correspondence.receive(mail(subject="Obiad", body="Przyjdziesz w niedzielę?"))
+        kompan.correspondence.receive(mail(sender="no-reply@example.com", name="Sklep", subject="Oferta", body="Kupisz?"))
+        kompan.correspondence.update(asked["id"], stan=WAITING)
+        lines = kompan.mail_for_ai().splitlines()
+        self.assertEqual(len(lines), 3)  # nobody answers the shop
+        self.assertIn("Mama", lines[1])
+        self.assertIn("jest w niej pytanie, odłożona na później", lines[1])
+        self.assertIn("Jurek", lines[2])
+        self.assertNotIn("pytanie", lines[2])
+        for message in kompan.correspondence.waiting():
+            kompan.correspondence.update(message["id"], stan=CLOSED)
+        self.assertIn("żadna wiadomość nie czeka", kompan.mail_for_ai())
+
+    def test_the_text_after_a_letter_is_not_about_sending_it(self):
+        letter = ("Odpisać tak?", "Przyjdę.", ["Mama"])
+        wrong = said("Układam list do Mamy. Wysłać go?", "Wyślij", "Popraw", message=letter)
+        kompan, _, _ = setup(said("Co odpowiesz?", "Przyjdę", "Nie"), wrong,
+                             said("Czeka jeszcze Ola.", "Przeczytajmy", "Później", message=letter))
+        conversation = kompan.reply(kompan.correspondence.receive(mail()))
+        conversation.answer(1)
+        self.assertEqual(conversation.view()["status"], PRZEKAZ)
+        self.assertEqual(conversation.steps[-1]["ai"]["wypowiedz"], "Czeka jeszcze Ola.")
+
+    def test_names_the_ai_inflects(self):
+        # "Przeczytajmy wiadomość od Asi" did not open the message from Asia
+        names = ["Asia", "Maja", "Marius Nowak", "Piotr"]
+        for said_name, name in (("Asi", "Asia"), ("Mai", "Maja"), ("Mariusza", "Marius Nowak"), ("Mariusa", "Marius Nowak"),
+                                ("Piotra", "Piotr")):
+            self.assertEqual(asks_for_mail(f"Przeczytajmy wiadomość od {said_name}", "Co teraz?", names), (True, name))
+        self.assertFalse(asks_for_mail("Przeczytajmy wiadomość od Piotrowskiego", "Co teraz?", names)[0])
+
+    def test_a_message_answered_in_part_still_waits(self):
+        first, second = said("Dobrze.", "OK", "Dalej"), said("Dobrze.", "OK", "Dalej")
+        for answer, text, left in ((first, "Przyjdę w niedzielę.", ["Co ugotować?"]), (second, "Zupę.", [])):
+            answer["przekaz"] = {"pytanie": "Odpisać tak?", "powitanie": "", "tresc": text, "temat": "",
+                                 "dla": ["Mama"], "wiersz": False, "unanswered": left}
+        kompan, client, mailbox = setup(said("Co odpowiesz?", "Przyjdę", "Nie"), first,
+                                        said("Co ugotować?", "Zupę", "Nic"), second)
+        message = kompan.correspondence.receive(mail(body="Przyjdziesz w niedzielę? Co ugotować?"))
+        conversation = kompan.reply(message)
+        conversation.answer(1)
+        conversation.answer(1)  # Wyślij
+        saved = kompan.correspondence.get(message["id"])
+        self.assertEqual((saved["stan"], saved["open_questions"]), (WAITING, ["Co ugotować?"]))
+        self.assertIn("zostały pytania: Co ugotować?", kompan.mail_for_ai())
+        self.assertIn("Bez odpowiedzi zostały pytania: Co ugotować?",
+                      kompan.reply_opening(saved, kompan.reply_context(saved)))
+        conversation.answer(1)  # Dalej after the result
+        conversation.answer(1)
+        self.assertIn("zostały pytania bez odpowiedzi: Co ugotować?", str(client.calls[2]["messages"]))
+        conversation.answer(1)  # the second letter: in the same topic, nothing left
+        conversation.answer(1)
+        self.assertEqual([m[1] for m in mailbox.mails], ["Re: Obiad", "Re: Obiad"])
+        self.assertEqual(kompan.correspondence.get(message["id"])["stan"], CLOSED)
+        self.assertIn("żadna wiadomość nie czeka", kompan.mail_for_ai())
+
+    def test_the_log_of_poems_is_not_given_to_the_ai(self):
+        kompan, _, _ = setup()
+        kompan.notes.add([{"tekst": t, "skad": "uzytkownik"} for t in (
+            "Napisaliśmy razem wiersz „Kot” o kocie.", "Wysłałeś Jurkowi wiersz „Kot”.",
+            "Jurek chwali Twoje wiersze.", "Lubisz Turnaua.")], "r1")
+        text = kompan.notes.for_ai()
+        self.assertNotIn("„Kot”", text)
+        self.assertIn("Jurek chwali", text)
+        self.assertIn("Turnaua", text)
+        self.assertEqual(len(kompan.notes.entries()), 4)  # they stay in the file
+
+
 class BounceTest(unittest.TestCase):
     RECIPIENT = {"imie": "Tomek", "email": "tomek@uczelnia.example"}
 
@@ -1095,6 +1298,8 @@ class ApiTest(unittest.TestCase):
     def test_flow(self):
         health = self.api.get("/v1/kompan/health").json()
         self.assertEqual((health["poczta_nowe"], health["poczta_czeka"], health["poczta_jest"]), ([], 0, False))
+        self.assertIn("mail_checked", health)
+        self.assertIn("ai_error", health)
         self.kompan.correspondence.receive(mail())
         health = self.api.get("/v1/kompan/health").json()
         self.assertEqual((health["poczta_nowe"], health["poczta_czeka"], health["poczta_jest"]),
