@@ -29,7 +29,7 @@ from .notatki import GUESS
 from .rozmowa import INTERFACE, RETURN_LABEL, ConversationError, Conversation, Kompan
 from .poczta import Inbox, writer
 from .wiersze import studio_export
-from .skrzynka import MAIL_BUTTON, POCZTA, ROZMOWA, announcement, postponed_news
+from .skrzynka import MAIL_BUTTON, POCZTA, ROZMOWA, entry_news, postponed_news
 from .wiadomosci import Gmail
 from .koszty import CONVERSATION, Costs
 from .skills import SkillSettings, load_settings
@@ -187,7 +187,7 @@ def _mail_entry(kompan) -> dict:
     new = kompan.correspondence.new()
     names = list(dict.fromkeys(writer(m) for m in new))
     waiting = len(kompan.correspondence.waiting())
-    news = (announcement(names, len(new), new[0] if new[0].get("zwrot") else None) if names else "")
+    news = entry_news(kompan.correspondence, new) if names else ""
     if not news:
         # Nothing new, but something put off for later: a reminder (PÓŹNIEJ changes nothing then)
         postponed = kompan.correspondence.postponed()

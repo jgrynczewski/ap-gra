@@ -8,6 +8,9 @@ text and buttons and sends back the number of the chosen one.
   ODPOWIADAM) or for browsing (Wcześniejsza, ODPISZ Z KOMPANEM, ...).
 - Mailbox: WIADOMOŚCI - the new ones one after another, or the list person ->
   topics -> messages. WRÓĆ goes one level up.
+- A conversation of many people (ablelab-plany #89): its own entry in the
+  list, read in order from the oldest unread message, a name before each,
+  before it what was written before the user was added (from the quotes).
 """
 
 from __future__ import annotations
@@ -19,8 +22,8 @@ from zoneinfo import ZoneInfo
 
 from engine.screen import MAX_LINES, PARAGRAPH_GAP
 
-from .poczta import (CLOSED, FROM, NEW, WAITING, Correspondence, attachments_text, bounce_news, mail_lines, parts,
-                     readable)
+from .poczta import (CLOSED, FROM, NEW, WAITING, Correspondence, attachments_text, bounce_news, group_news,
+                     mail_lines, names_and, parts, readable, writer)
 
 ZONE = ZoneInfo("Europe/Warsaw")
 
@@ -65,6 +68,23 @@ def announcement(names: list[str], count: int, bounce: dict | None = None) -> st
     if len(names) == 1:
         return f"Masz nowe wiadomości. Pisze {names[0]}."
     return f"Masz nowe wiadomości. Piszą: {', '.join(names)}."
+
+
+def entry_news(correspondence: Correspondence, new: list[dict]) -> str:
+    """At the entry of Kompan: a conversation of many people once, with all its
+    new messages; the others as in announcement()."""
+    groups = {m["temat_id"]: correspondence.group(m["temat_id"]) for m in new}
+    said, rest = [], []
+    for topic_id, names in groups.items():
+        fresh = [m for m in new if m["temat_id"] == topic_id]
+        if names:
+            said.append(group_news(fresh[0]["temat"], names, len(fresh)))
+        else:
+            rest += fresh
+    if rest:
+        names = list(dict.fromkeys(writer(m) for m in rest))
+        said.insert(0, announcement(names, len(rest), rest[0] if rest[0].get("zwrot") else None))
+    return " ".join(said)
 
 
 def postponed_news(names: list[str], count: int) -> str:
@@ -121,6 +141,14 @@ def reminder(original: dict, template: str = REMINDER) -> str:
     return template.format(day, text)
 
 
+def short_header(message: dict) -> str:
+    """In a conversation of many people: only who and when ("Pisze Tomek, 12.12, 10:05.")."""
+    if message.get("zwrot") or message["kierunek"] != FROM:
+        return header(message)
+    machine = MACHINE if message.get("automat") and not message.get("bez_odpowiedzi") else ""
+    return f"Pisze {message['osoba']}, {when(message['czas'])}.{machine}"
+
+
 def header(message: dict) -> str:
     if message.get("zwrot"):
         # "Twoja wiadomość do: Tomek, 01.12, 18:40, nie doszła. Nie ma takiego adresu. Ta wiadomość: „…”"
@@ -144,10 +172,10 @@ MAX_PARTS = 99  # for the room under the header: "99" is as long as a note gets
 MIN_FIRST_LINES = 2  # less room under the header: the header alone on the first screen
 
 
-def pages(message: dict) -> list[str]:
-    """The texts of all the screens of a message."""
+def pages(message: dict, head: str | None = None) -> list[str]:
+    """The texts of all the screens of a message; head - instead of its header."""
     text = readable(message["tresc"])
-    head = header(message)
+    head = header(message) if head is None else head
     # The first part shares the screen with the header (counted with the longest note on parts)
     room = MAX_LINES - PARAGRAPH_GAP - mail_lines(head + LONGER.format(MAX_PARTS))
     if message.get("zwrot"):  # a bounce: only the header - the report of the mail server is not read out
@@ -169,6 +197,35 @@ def pages(message: dict) -> list[str]:
     return texts
 
 
+TOPIC_INTRO = "Rozmowa: {}. Piszą: {}."
+HISTORY_INTRO = "Zanim Cię dołączono:"
+
+
+def quoted_when(iso: str | None) -> str:
+    """The time from a quote (the sender's own, no zone): "12.12, 10:05" or "12.12"."""
+    try:
+        moment = datetime.fromisoformat(iso or "")
+    except ValueError:
+        return ""
+    return f"{moment:%d.%m, %H:%M}" if "T" in (iso or "") else f"{moment:%d.%m}"
+
+
+def thread_pages(topic: str, names: list[str], messages: list[dict], history: list[dict]) -> list[str]:
+    """The screens of a conversation of many people, in order: the topic and
+    the people, what was before the user was added (history), then each
+    message with the name of who writes."""
+    intro = TOPIC_INTRO.format(topic, names_and(names))
+    screens = []
+    if history:
+        said = [f"{e['kto']}{', ' + quoted_when(e['kiedy']) if quoted_when(e['kiedy']) else ''}: "
+                f"{' '.join(readable(e['tresc']).split())}" for e in history]
+        screens += parts("\n\n".join([f"{intro} {HISTORY_INTRO}", *said]))
+    for i, message in enumerate(messages):
+        head = short_header(message)
+        screens += pages(message, f"{intro} {head}" if i == 0 and not history else head)
+    return screens
+
+
 def page_of(items: list[str], page: int, last: list[str], more: str) -> list[str]:
     """Options with paging: everything if it fits, else 2 per page + "more"."""
     room = MAX_OPTIONS - len(last)
@@ -184,14 +241,16 @@ class Reader:
     """One message on screens. mode: "nowa" (a received message to deal
     with) or "lista" (browsing; earlier - an older message in the topic)."""
 
-    def __init__(self, message: dict, mode: str, earlier: bool = False):
+    def __init__(self, message: dict, mode: str, earlier: bool = False, screens: list[str] | None = None):
         self.message = message
         self.mode = mode
         self.earlier = earlier
+        self.screens = screens  # a conversation of many people: its screens (message - its last one)
         self.part = 0
 
     def screen(self) -> tuple[str, list[str]]:
-        texts = pages(self.message)
+        texts = self.screens or pages(self.message)
+        self.part = min(self.part, len(texts) - 1)  # the conversation got shorter meanwhile
         text = texts[self.part]
         if self.part < len(texts) - 1:
             return text, [NEXT]
@@ -214,6 +273,30 @@ class Reader:
             self.part = 0
             return None
         return chosen
+
+
+def open_group(correspondence: Correspondence, topic_id: str) -> None:
+    """A conversation of many people is opened: its new messages are seen."""
+    for message in correspondence.thread(topic_id):
+        if message["kierunek"] == FROM and message["stan"] == NEW:
+            correspondence.update(message["id"], stan=WAITING, ogloszona=True, w_rozmowie=True)
+
+
+def reader_for(correspondence: Correspondence, message: dict, mode: str, earlier: bool = False) -> Reader:
+    """A message on screens; in a conversation of many people - the whole
+    conversation in order from the oldest message still waiting (all of it,
+    when none waits), the history only when it starts from the beginning.
+    Its message (what a reply answers) is the last received one."""
+    topic_id = message["temat_id"]
+    names = correspondence.group(topic_id)
+    if not names:
+        return Reader(message, mode, earlier)
+    thread = correspondence.thread(topic_id)
+    waiting = [i for i, m in enumerate(thread) if m["kierunek"] == FROM and m["stan"] in (NEW, WAITING)]
+    start = waiting[0] if waiting else 0
+    history = correspondence.missing_history(topic_id) if start == 0 else []
+    last = next((m for m in reversed(thread) if m["kierunek"] == FROM and not m.get("zwrot")), message)
+    return Reader(last, mode, screens=thread_pages(thread[-1]["temat"], names, thread[start:], history))
 
 
 class Mailbox:
@@ -256,9 +339,11 @@ class Mailbox:
             self.result = {"status": KONIEC, "tekst": ALL_READ}
             return
         message = self.correspondence.get(queue[0])
-        if message["stan"] == NEW:
+        if self.correspondence.group(message["temat_id"]):
+            open_group(self.correspondence, message["temat_id"])
+        elif message["stan"] == NEW:
             message = self.correspondence.update(message["id"], stan=WAITING, ogloszona=True, w_rozmowie=True)
-        self.reader = Reader(message, "nowa")
+        self.reader = reader_for(self.correspondence, message, "nowa")
 
     # --- screens -------------------------------------------------------------
 
@@ -324,9 +409,11 @@ class Mailbox:
             elif chosen in (MORE_PEOPLE, MORE_TOPICS):
                 self.state["strona"] += 1
             elif screen == "osoby":
-                person = {self._person_label(e): e["osoba"] for e in self._people()}.get(chosen)
-                if person:  # None - the list changed meanwhile (a new mail): show it again
-                    self._open_person(person)
+                entry = {self._person_label(e): e for e in self._people()}.get(chosen)
+                if entry and entry.get("temat_id"):  # a conversation of many people
+                    self._open_group(entry["temat_id"])
+                elif entry:  # None - the list changed meanwhile (a new mail): show it again
+                    self._open_person(entry["osoba"])
             else:  # a topic
                 topic = {self._topic_label(e): e["temat_id"]
                          for e in self.correspondence.topics(self.state["osoba"])}.get(chosen)
@@ -339,6 +426,11 @@ class Mailbox:
         self.state.update(ekran="tematy", osoba=person, strona=0)
         if len(topics) == 1:  # one topic - straight to it
             self._open_topic(topics[0]["temat_id"], 0)
+
+    def _open_group(self, topic_id: str) -> None:
+        open_group(self.correspondence, topic_id)
+        self.state.update(ekran="wiadomosc", temat_id=topic_id, i=0, osoba=None)
+        self.reader = reader_for(self.correspondence, self.correspondence.thread(topic_id)[-1], "lista")
 
     def _open_topic(self, topic_id: str, index: int) -> None:
         messages = self.correspondence.topic(topic_id)
@@ -358,12 +450,20 @@ class Mailbox:
             conversation = self.reply(message)
             self.result = {"status": ROZMOWA, "rozmowa": conversation.id}
         elif chosen in (LATER, NO_REPLY):
+            group = self.reader.screens is not None
             if chosen == NO_REPLY:
-                self.correspondence.update(message["id"], stan=CLOSED)
+                if group:
+                    self.correspondence.close_waiting(message["temat_id"])
+                else:
+                    self.correspondence.update(message["id"], stan=CLOSED)
                 self.correspondence.log.write("nie_odpowiadam", id=message["id"])
-            self.state["kolejka"] = self.state["kolejka"][1:]
+            # A conversation of many people: all its messages at once
+            self.state["kolejka"] = [i for i in self.state["kolejka"][1:]
+                                     if not group or (self.correspondence.get(i) or {}).get("temat_id")
+                                     != message["temat_id"]]
             if chosen == NO_REPLY:
-                self.state.update(ekran="info", info=CLOSED_TEXT.format(message["osoba"]))
+                where = names_and(self.correspondence.group(message["temat_id"])) if group else message["osoba"]
+                self.state.update(ekran="info", info=CLOSED_TEXT.format(where))
             else:
                 self._open_queue()
 
@@ -372,7 +472,8 @@ class Mailbox:
         with self._lock:
             if not self.can_go_back():
                 raise ValueError("Nie ma do czego wrócić.")
-            if self.state["ekran"] == "wiadomosc" and len(self.correspondence.topics(self.state["osoba"])) > 1:
+            if (self.state["ekran"] == "wiadomosc" and self.state.get("osoba")
+                    and len(self.correspondence.topics(self.state["osoba"])) > 1):
                 self.state.update(ekran="tematy", strona=0)
             else:
                 self.state.update(ekran="osoby", strona=0)
