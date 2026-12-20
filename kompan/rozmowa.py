@@ -228,7 +228,10 @@ PARTLY_ANSWERED = "\n(Na część tej wiadomości odpowiedź już poszła. Bez o
 # the code opens it when it is chosen, whatever the AI does (asks_for_mail)
 OPEN_MAIL = re.compile(r"przeczyt|odczyt|otw[oó]rz|otwier|poka[żz]|zobacz", re.I)
 BACK_TO_MAIL = re.compile(r"wr[oó][ćc]|zajrz|spr[oó]buj|posłucha|sprawd[źz]", re.I)
-NOT_OPEN_MAIL = re.compile(r"później|potem|jutro|nie teraz|napisz|napisa|wy[śs]l|przeka[zż]|wiersz", re.I)
+# "To wszystko, pokaż list" ends writing a letter (#23): the letter being written,
+# not a received message (but "pokaż list od Tomka" still opens Tomek's)
+NOT_OPEN_MAIL = re.compile(r"później|potem|jutro|nie teraz|napisz|napisa|wy[śs]l|przeka[zż]|wiersz"
+                           r"|to wszystko|poka[żz]\w* (?:\w+ )?list\b(?! od)", re.I)
 MAIL_WORD = re.compile(r"wiadomoś|\bmail|\blist(?:y|u|ów)?\b", re.I)
 MAIL_IT = re.compile(r"\b(?:ją|je)\b", re.I)
 LETTER_TO = re.compile(r"(?:wiadomoś\w*|mail\w*|list\w*) do\b", re.I)

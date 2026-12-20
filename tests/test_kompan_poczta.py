@@ -1079,7 +1079,13 @@ class AskedMailTest(unittest.TestCase):
                 ("Odpiszmy na wiadomość od Tomka", "Co robimy?", (False, "")),
                 ("Przeczytaj wiadomość jeszcze raz", "Wiadomość do Tomka jest gotowa.", (False, "")),
                 ("Przeczytaj go w całości", "Wiersz gotowy. Potem wiadomość od Tomka?", (False, "")),
-                ("Przeczytajmy wiadomość od Zenka", "Co robimy?", (False, ""))]:
+                ("Przeczytajmy wiadomość od Zenka", "Co robimy?", (False, "")),
+                # the end of writing a letter (#23), with a message waiting
+                ("To wszystko, pokaż list", "Dopisujemy coś jeszcze?", (False, "")),
+                ("Nie, to wszystko, pokaż list", "Odpowiedź na wiadomość od Tomka gotowa. Coś jeszcze?", (False, "")),
+                ("Pokaż gotowy list", "Dopisujemy coś jeszcze?", (False, "")),
+                # but a letter from someone is still a received message
+                ("Pokaż list od Tomka", "Co robimy?", (True, "Tomek"))]:
             self.assertEqual(asks_for_mail(option, question, names), expected, option)
 
     def conversation(self, *options, then=()):
