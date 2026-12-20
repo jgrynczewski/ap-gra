@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import re
 import tempfile
@@ -20,6 +21,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from kreator.rozmowa import new_id
+
+logger = logging.getLogger("kompan.wiersze")
 
 POEM_ID = re.compile(r"[0-9a-z-]+")
 
@@ -65,7 +68,7 @@ def _audio(narrator, spoken: str) -> str | None:
                 partial.unlink(missing_ok=True)
         return base64.b64encode(path.read_bytes()).decode("ascii")
     except Exception as error:  # noqa: BLE001
-        print(f"kompan: nie nagrano wiersza: {type(error).__name__}: {error}", flush=True)
+        logger.warning("poem recording failed kind=%s", type(error).__name__)
         return None
 
 

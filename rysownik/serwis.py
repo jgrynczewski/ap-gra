@@ -18,12 +18,15 @@ and wall time, so a broken or endless drawing cannot stop the service.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 from .klatki import code_problems, frame_problems
+
+log = logging.getLogger("rysownik")
 
 RUNNER = Path(__file__).resolve().parent / "uruchom.py"
 TIMEOUT = 120  # seconds for the whole animation
@@ -76,20 +79,27 @@ def pending(work: Path) -> list[Path]:
 
 
 def main(work: str) -> None:
+    from engine import logs
+
     directory = Path(work)
     directory.mkdir(parents=True, exist_ok=True)
-    print(f"rysownik: czekam na zadania w {directory}", flush=True)
+    logs.setup("rysownik", timeout_s=TIMEOUT, memory_mb=MEMORY // (1024 * 1024))
     while True:
         for job in pending(directory):
+            start = time.monotonic()
             try:
                 result = run_job(job)
-                print(f"rysownik: {job.name} - {'OK' if result['ok'] else 'błędy'}", flush=True)
+                log.info("job done id=%s ok=%s problems=%s ms=%s", job.name, result["ok"],
+                         len(result["problemy"]), round((time.monotonic() - start) * 1000))
             except (OSError, ValueError) as error:  # a broken job must not stop the service
-                print(f"rysownik: {job.name} - {type(error).__name__}: {error}", flush=True)
+                log.warning("job broken id=%s kind=%s", job.name, type(error).__name__)
                 _write_json(job / "wynik.json", {"proba": None, "ok": False,
                                                  "problemy": [f"zadanie uszkodzone: {error}"]})
+            except Exception as error:  # noqa: BLE001 - never lost, the service goes on
+                log.error("job failed id=%s kind=%s", job.name, type(error).__name__, exc_info=True)
+                _write_json(job / "wynik.json", {"proba": None, "ok": False,
+                                                 "problemy": [f"błąd usługi: {type(error).__name__}"]})
         time.sleep(POLL)
-
 
 if __name__ == "__main__":
     main(sys.argv[1])

@@ -24,6 +24,7 @@ AP_KOMPAN_POMOC changes its address; empty - no default help.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import smtplib
 import threading
@@ -37,6 +38,8 @@ from typing import Callable
 from engine.log import Log
 
 from .poczta import no_reply
+
+logger = logging.getLogger("kompan.wysylka")
 
 RETRY = 300  # [s] how often waiting messages are sent again
 SMTP_HOST, SMTP_PORT, SMTP_TIMEOUT = "smtp.gmail.com", 465, 30
@@ -251,15 +254,23 @@ class Outbox:
     def send_waiting(self) -> None:
         with self._sending:
             for message in self.waiting():
+                attempt = message["proby"] + 1
+                logger.info("send attempt id=%s try=%s chars=%s", message["id"], attempt, len(message["tresc"]))
+                start = time.monotonic()
                 try:
                     self.send(message["email"], message["temat"], message["tresc"], message.get("naglowki"))
                 except Exception as error:  # noqa: BLE001 - no internet, wrong password, ...
                     error_text = f"{type(error).__name__}: {error}"
-                    self._update(message["id"], proby=message["proby"] + 1, blad=error_text)
+                    self._update(message["id"], proby=attempt, blad=error_text)
                     self.log.write("wysylka_blad", id=message["id"], do=message["do"], blad=error_text)
+                    # The message of the error may hold an address - only its kind here
+                    logger.warning("send failed id=%s try=%s kind=%s ms=%s retry_in_s=%s", message["id"], attempt,
+                                   type(error).__name__, round((time.monotonic() - start) * 1000), RETRY)
                 else:
-                    self._update(message["id"], proby=message["proby"] + 1, stan=SENT, wyslana=_now())
+                    self._update(message["id"], proby=attempt, stan=SENT, wyslana=_now())
                     self.log.write("wyslana", id=message["id"], do=message["do"])
+                    logger.info("sent id=%s try=%s ms=%s", message["id"], attempt,
+                                round((time.monotonic() - start) * 1000))
 
     def retry_forever(self) -> None:
         """The service's background loop."""

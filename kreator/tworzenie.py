@@ -26,6 +26,7 @@ file tells the whole story of the game; a copy goes into the game.
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import threading
 from datetime import datetime, timezone
@@ -41,6 +42,8 @@ from rysownik import klatki, zapasowy
 
 from .ai import AI, AIError, GAME_EFFORT, GAME_MAX_TOKENS
 from .rysowanie import Painter
+
+logger = logging.getLogger("kreator.tworzenie")
 
 PROMPTS = Path(__file__).parent / "prompty"
 
@@ -323,6 +326,7 @@ class Task:
                 self.narrator.record_all(texts, audio)
             except Exception as error:  # noqa: BLE001 - Piper can fail in many ways
                 result["blad"] = f"{type(error).__name__}: {error}"
+                logger.warning("recordings failed id=%s kind=%s", self.directory.name, type(error).__name__)
         result["nagrania"] = len(list(audio.glob("*.wav"))) if audio.is_dir() else 0
         if result["blad"]:
             self.log.write("blad_nagrania", blad=result["blad"])
@@ -425,6 +429,7 @@ class Workshop:
                 task.run()
             except Exception as error:  # noqa: BLE001 - one broken game must not stop the queue
                 task.log.write("tworzenie_nieudane", blad=f"{type(error).__name__}: {error}")
+                logger.error("game failed id=%s kind=%s", task.directory.name, type(error).__name__, exc_info=True)
                 try:
                     task._set(status=NIEUDANA)
                 except OSError:
