@@ -192,6 +192,15 @@ Pierwsza „umiejętność” według ustalenia z 2026-11-21 (JSON z propozycją
 - Dzienny limit w Kompanie: 5 $ na start, w `.env`. Po przekroczeniu: „Na dziś muszę już kończyć”, rozmowa zostaje zapisana
 - Pierwszy tydzień (2026-11-21): ok. 5 $ za wieczór rozmowy, limit przerwał wiersz w połowie. Od 2026-11-21 (`kompan/koszty.py` `answers_left`, `kompan/rozmowa.py`): gdy na dziś zostaje najwyżej 15 odpowiedzi (szacunek ze średniej ostatnich), AI dostaje „(Na dziś zostało jeszcze około N odpowiedzi.)”, a przy ostatniej „(To prawdopodobnie ostatnia odpowiedź na dziś.)” - mówi o tym raz i proponuje dokończyć to, co trwa. Powrót do rozmowy przerwanej limitem: AI dostaje „(Wracacie po przerwie...)”. Nowa rozmowa po limicie: w otwarciu tytuł i 3 ostatnie wymiany przerwanej rozmowy, żeby AI mogło zaproponować dokończenie (np. wiersza)
 
+### Umiejętności (2026-12-20, ablelab-plany#143, część A)
+
+Kompan to wspólna podstawa (notatki, osoby, poczta, koszty, głos) + **umiejętności** (Rozmowa, potem Listy, Wiersze, Gry) + **wyjścia** (Wyślij, Zapisz, potem Opublikuj w Studio). Decyzje: `ablelab-plany/watki/kompan-umiejetnosci.md`. W części A sama podstawa, bez zmian dla użytkownika.
+- **Umiejętność** (`kompan/skills/base.py`, `Skill`): nazwa, opis jednym zdaniem, ustawienia, `start(kontekst)` (kontekst przekazany z innej umiejętności albo nic), sesja prowadzona krok po kroku (`view`, `answer`), wynik = **dzieło** (`Work`: rodzaj, tytuł, tekst, pasujące wyjścia). Dzisiejsza rozmowa jest zarejestrowana jako umiejętność `rozmowa` (`kompan/skills/conversation.py`) bez zmian w środku; dzieła nie zwraca, listy i wiersze dalej wysyła i zapisuje sama
+- **Wyjście** (`Output`): nazwa i `deliver(dzieło, sesja)`. Dzieło deklaruje, które wyjścia do niego pasują; inne odrzuca `Outputs.deliver`. Na start owinięte to, co już jest (`kompan/skills/outputs.py`): `send` - kolejka wiadomości, `save` - zapis wiersza. `publish` dojdzie z #61
+- **Ustawienia** w `.env.kompan`, jeden wzór: `AP_KOMPAN_<UMIEJETNOSC>_MODEL`, `_WYSILEK`, `_LIMIT_USD` (np. `AP_KOMPAN_LISTY_MODEL`). Brak wpisu albo zła wartość = domyślne z kodu. Dla `rozmowa` domyślne = `AP_KOMPAN_MODEL` i `AP_KOMPAN_EFFORT`, a osobnego limitu nie ma
+- **Koszty** (`kompan/koszty.py`): każdy wpis w `koszty.jsonl` ma pole `skill`. Wspólny dzienny limit `AP_KOMPAN_LIMIT_USD`: po wyczerpaniu stają wszystkie umiejętności. Osobny limit umiejętności: po wyczerpaniu staje tylko ona. Stare wpisy bez `skill` liczą się do wspólnego i do `rozmowa`. Szacunek „zostało około N odpowiedzi” bierze bliższy z dwóch limitów
+- Zależności przez interfejsy (AI, poczta, koszty), więc testy (`tests/test_umiejetnosci.py`) idą bez prawdziwego AI
+
 ### Testy bez psucia danych (2026-11-15)
 
 Od 2026-11-15 Radek używa Kompana na co dzień: `dane-kompan/` to prawdziwe dane (notatki, rozmowy, streszczenie, koszty), których nie wolno zgubić ani zaśmiecić testami.
