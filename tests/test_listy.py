@@ -19,9 +19,9 @@ from kompan.koszty import CONVERSATION, Costs  # noqa: E402
 from kompan.rozmowa import (DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, LETTER_GO_ON, LETTER_LATER,  # noqa: E402
                             LETTER_OTHER, LIMIT, NEXT, NO, NOBODY, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES,
                             ZMIEN_TEMAT, Kompan)
-from kompan.skills.letters import (DRAFT_ASK, END, INVITATION, IS_IT_RIGHT, LETTERS, MORE_TOPICS,  # noqa: E402
+from kompan.skills.letters import (DRAFT_ASK, END, INVITATION, IS_IT_RIGHT, LETTERS,  # noqa: E402
                                    NEW_LETTER, NEW_TOPIC, NO_PEOPLE, NOT_SENT_END, OPEN_TOPIC, OTHER, OTHER_TOPIC, PROMPT,
-                                   PUT_AWAY_END, QUESTION, SETTLED_TOPIC, SOMEONE_ELSE, THANKS, TOPICS, WHAT_ASK, WHO_ASK)
+                                   PUT_AWAY_END, QUESTION, SETTLED_TOPIC, SOMEONE_ELSE, TOPICS, WHAT_ASK, WHO_ASK)
 from kreator.ai import AI  # noqa: E402
 
 try:
@@ -74,8 +74,6 @@ def to_mama(kompan, topic=INVITATION):
     session = kompan.letters.start()
     choose(session, "Mama")
     choose(session, THATS_ALL)
-    while topic not in texts(session.view()["opcje"]):
-        choose(session, MORE_TOPICS)
     choose(session, topic)
     return session
 
@@ -93,9 +91,8 @@ class WholeLetterTest(unittest.TestCase):
         self.assertEqual(texts(view["opcje"]), ["Jurek", "Sąsiad", THATS_ALL])  # Komuś jeszcze?
         view = choose(session, THATS_ALL)
         self.assertEqual(view["tekst"], WHAT_ASK)
-        self.assertEqual(texts(view["opcje"]), [NEW_TOPIC, QUESTION, THANKS, MORE_TOPICS])
+        self.assertEqual(texts(view["opcje"]), TOPICS)
         self.assertEqual(client.calls, [])  # no AI so far
-        choose(session, MORE_TOPICS)
         view = choose(session, INVITATION)
         # The AI: its own prompt, the knowledge of the user, who and what for sure
         call = client.calls[0]
@@ -238,19 +235,14 @@ class ContextTest(unittest.TestCase):
 
 
 class TopicsTest(unittest.TestCase):
-    def test_the_order_and_no_poem(self):
+    def test_all_on_one_screen_in_order(self):
         kompan, _, _ = setup()
         kompan.poems.save("Jesień", "Deszcz", "r1")
         session = kompan.letters.start()
         choose(session, "Mama")
-        choose(session, THATS_ALL)
-        seen = []
-        for _ in range(3):
-            seen += [t for t in texts(session.view()["opcje"]) if t != MORE_TOPICS]
-            choose(session, MORE_TOPICS)
-        self.assertEqual(seen, TOPICS)
-        self.assertEqual(seen, ["Nowy temat", "Pytanie", "Podziękowanie", "Prośba",
-                                "Zaproszenie / propozycja spotkania", "Życzenia / pozdrowienia", "Coś innego"])
+        view = choose(session, THATS_ALL)
+        self.assertEqual(texts(view["opcje"]), ["Nowy temat", "Pytanie", "Podziękowanie", "Prośba", "Zaproszenie / propozycja spotkania",
+                          "Życzenia / pozdrowienia", "Coś innego"])
 
     def test_an_open_topic_is_settled_with_the_ai(self):
         for topic in (NEW_TOPIC, OTHER):

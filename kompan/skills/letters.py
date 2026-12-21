@@ -55,14 +55,13 @@ SOMEONE_ELSE = "Ktoś inny"
 WHAT_ASK = "Jaka to sprawa?"
 WHAT_TOLD = "Sprawa: {}."
 OTHER_TOPIC = "Inna sprawa"
-MORE_TOPICS = "Inne sprawy"
 NEW_TOPIC, QUESTION, THANKS, REQUEST = "Nowy temat", "Pytanie", "Podziękowanie", "Prośba"
 INVITATION, WISHES, OTHER = "Zaproszenie / propozycja spotkania", "Życzenia / pozdrowienia", "Coś innego"
 # The owner's order (2026-12-21): with scanning the first button is chosen most
-# often, so it is the open one - the AI asks what the letter is about
+# often, so it is the open one - the AI asks what the letter is about. All of
+# them on one screen: AP must have room for them (ablelab-plany#146)
 TOPICS = [NEW_TOPIC, QUESTION, THANKS, REQUEST, INVITATION, WISHES, OTHER]
 OPEN_TOPICS = (NEW_TOPIC, OTHER)  # what the letter is about is settled with the AI
-TOPICS_SHOWN = 3  # on one screen, with "Inne sprawy"
 REPLY_TOPIC = "Odpowiedź na wiadomość"  # a reply has no stage "what about"
 NO_PEOPLE = "Teraz nie da się napisać listu: nie ma nikogo na liście albo poczta Kompana nie działa."
 NOT_SENT_END = "List nie został wysłany."
@@ -85,20 +84,11 @@ WRONG_PEOPLE = "pole przekaz.dla: dokładnie {} - adresata wybrała ta osoba, ni
 # Fixed texts recorded at the start of the service (kompan/app.py)
 INTERFACE = {
     "listy_do_kogo": WHO_ASK, "listy_zgadza_sie": IS_IT_RIGHT, "listy_ktos_inny": SOMEONE_ELSE,
-    "listy_jaka_sprawa": WHAT_ASK, "listy_inna_sprawa": OTHER_TOPIC, "listy_inne_sprawy": MORE_TOPICS,
+    "listy_jaka_sprawa": WHAT_ASK, "listy_inna_sprawa": OTHER_TOPIC,
     "listy_nowy_list": NEW_LETTER, "listy_nie_wyslany": NOT_SENT_END, "listy_odlozony": PUT_AWAY_END,
     "listy_brak_osob": NO_PEOPLE, "komus_jeszcze": ANYONE_ELSE,
     **{f"listy_sprawa_{n}": topic for n, topic in enumerate(TOPICS, 1)},
 }
-
-
-def topic_page(topics: list[str], page: int) -> list[str]:
-    """The topics to choose, TOPICS_SHOWN at a time with "Inne sprawy"."""
-    if len(topics) <= TOPICS_SHOWN + 1:
-        return list(topics)
-    pages = -(-len(topics) // TOPICS_SHOWN)
-    start = page % pages * TOPICS_SHOWN
-    return topics[start:start + TOPICS_SHOWN] + [MORE_TOPICS]
 
 
 class LetterSession(Conversation):
@@ -201,7 +191,7 @@ class LetterSession(Conversation):
             return (WHO_ASK if first else ANYONE_ELSE), paged(rest, setup["page"], NOBODY if first else THATS_ALL)
         if stage == "what_confirm":
             return f"{WHAT_TOLD.format(setup['topic'])}\n\n{IS_IT_RIGHT}", [YES, OTHER_TOPIC]
-        return WHAT_ASK, topic_page(TOPICS, setup["page"])  # "what"
+        return WHAT_ASK, list(TOPICS)  # "what"
 
     def _setup_answer(self, chosen: str) -> None:
         setup = self.setup
@@ -248,12 +238,8 @@ class LetterSession(Conversation):
             else:
                 self._start_ai()
         else:  # "what"
-            if chosen == MORE_TOPICS:
-                setup["page"] += 1
-                self._stage(stage, page=setup["page"])
-            else:
-                setup["topic"] = chosen
-                self._start_ai()
+            setup["topic"] = chosen
+            self._start_ai()
 
     def _start_ai(self) -> None:
         """The stages are done: the AI asks about the details."""
