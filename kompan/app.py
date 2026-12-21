@@ -33,6 +33,7 @@ from .skrzynka import MAIL_BUTTON, POCZTA, ROZMOWA, entry_news, postponed_news
 from .wiadomosci import Gmail
 from .koszty import CONVERSATION, Costs
 from .skills import SkillSettings, load_settings
+from .skills.letters import INTERFACE as LETTERS_INTERFACE, LETTERS
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("AP_KOMPAN_DATA", ROOT / "dane-kompan"))
@@ -44,6 +45,8 @@ CONVERSATION_SETTINGS = load_settings(CONVERSATION, SkillSettings(
     model=os.environ.get("AP_KOMPAN_MODEL", "claude-opus-5-5"), effort=os.environ.get("AP_KOMPAN_EFFORT", "medium")))
 MODEL = CONVERSATION_SETTINGS.model
 EFFORT = CONVERSATION_SETTINGS.effort
+LETTERS_SETTINGS = load_settings(LETTERS, SkillSettings(model=MODEL, effort=EFFORT))
+INTERFACE.update(LETTERS_INTERFACE)
 # Looking something up on the internet: searches a day (0 - off) and the model
 # of the search (the same as the conversation unless set)
 SEARCH_LIMIT = int(os.environ.get("AP_KOMPAN_SZUKANIE_LIMIT", "10"))
@@ -99,13 +102,17 @@ async def lifespan(app: FastAPI):
 
 log = logs.setup("kompan", model=MODEL, effort=EFFORT, limit_usd=LIMIT_USD,
                  conversation_limit_usd=CONVERSATION_SETTINGS.limit_usd, search_limit=SEARCH_LIMIT,
+                 letters_model=LETTERS_SETTINGS.model, letters_limit_usd=LETTERS_SETTINGS.limit_usd,
                  ai=configured(), mail=GMAIL.configured(), test=TEST)
 app = FastAPI(title="ap-gra-kompan", lifespan=lifespan)
 logs.log_requests(app, "kompan")
 COSTS = Costs(DATA / "koszty.jsonl", LIMIT_USD, skill_limits={
-    CONVERSATION: CONVERSATION_SETTINGS.limit_usd} if CONVERSATION_SETTINGS.limit_usd is not None else {})
+    skill: settings.limit_usd for skill, settings in ((CONVERSATION, CONVERSATION_SETTINGS),
+                                                      (LETTERS, LETTERS_SETTINGS))
+    if settings.limit_usd is not None})
 app.state.kompan = Kompan(DATA, AI(model=MODEL, effort=EFFORT), _narrator(), AUDIO_URL, LIMIT_USD, costs=COSTS,
-                          conversation_settings=CONVERSATION_SETTINGS,
+                          conversation_settings=CONVERSATION_SETTINGS, letters_settings=LETTERS_SETTINGS,
+                          letters_ai=AI(model=LETTERS_SETTINGS.model, effort=LETTERS_SETTINGS.effort),
                           send=GMAIL if GMAIL.configured() else None,
                           fetch=INBOX if GMAIL.configured() else None,
                           search_limit=SEARCH_LIMIT, search_ai=AI(model=SEARCH_MODEL, effort=EFFORT))
@@ -131,7 +138,9 @@ def not_found(request: Request, error: NotFound) -> JSONResponse:
 
 
 def _conversation(cid: str) -> Conversation:
-    found = app.state.kompan.get(cid) if CONVERSATION_ID.fullmatch(cid) else None
+    """A conversation or a letter (the skill Listy) - the same requests."""
+    kompan = app.state.kompan
+    found = (kompan.get(cid) or kompan.letters.get(cid)) if CONVERSATION_ID.fullmatch(cid) else None
     if found is None:
         raise NotFound(f"Nie ma rozmowy {cid!r}.")
     return found
@@ -261,11 +270,15 @@ class Start(BaseModel):
     # with cel "wyslij" - WYŚLIJ KOMUŚ
     wiersz: str = ""
     cel: Literal["", "wyslij"] = ""
+    # A skill other than the conversation: "listy" - NAPISZ LIST (docs/kompan.md -> Listy)
+    umiejetnosc: Literal["", "rozmowa", "listy"] = ""
 
 
 @app.post("/v1/kompan/rozmowy")
 def start(body: Start | None = None) -> dict:
     kompan = app.state.kompan
+    if body is not None and body.umiejetnosc == LETTERS:
+        return kompan.letters.start().view()
     if body is None or not body.wiersz:
         return kompan.new().view()
     if body.wiersz == "nowy":
