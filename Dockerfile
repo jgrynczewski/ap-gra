@@ -7,7 +7,13 @@
 # Needs BuildKit (Docker 23+ default): the recordings and the voice model are
 # kept in a build cache between builds.
 
-FROM python:3.12-slim AS base
+# The base image is pinned by digest: with a bare tag, a refreshed python:3.12-slim
+# on Docker Hub invalidates every layer (pip install too) and the update at the
+# start of the AP computer runs out of time. Digest of the last good build on the
+# AP computer (2026-12-20). To bump it on purpose: take the new digest
+# (docker buildx imagetools inspect python:3.12-slim), rebuild on the AP computer
+# over SSH before merging (README, "Aktualizacja"), then change it here.
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS base
 WORKDIR /app
 # All the packages before the code: a change in the code must not download them
 # again (about 80 MB) - on a slow connection the update at the start of the AP
@@ -36,7 +42,7 @@ FROM audio AS test
 COPY requirements-dev.txt .
 RUN pip install --no-cache-dir -r requirements-dev.txt
 COPY tests tests
-COPY play.py .
+COPY play.py Dockerfile ./
 RUN python -m unittest discover -s tests -v
 
 FROM audio AS app

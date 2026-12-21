@@ -30,6 +30,7 @@ from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX,
                             WINDOW_MAX, WRONG, ZMIEN_TEMAT, ConversationError, Kompan, private_word,
                             problems, review_text, stamp)
 from kompan.rozmowa import DONT_SAVE, NEXT, SAVE, ZAPIS  # noqa: E402
+from kompan.rozmowa import SUMMARY_CHARS, SUMMARY_NEAR, SUMMARY_RETRY  # noqa: E402
 from kompan.rozmowa import FROM_LIST, LIST_ASK, LIST_NO_LETTERS, LISTA, NOT_LISTED  # noqa: E402
 from kompan.rozmowa import (LETTER_ASK, LETTER_GO_ON, LETTER_LATER, LETTER_NEW_TOPIC, LETTER_OTHER,  # noqa: E402
                             LETTER_PUT_AWAY_TOLD, LETTER_TOPIC_TOLD)
@@ -372,6 +373,65 @@ class WhatTheAIKnowsTest(unittest.TestCase):
         self.assertEqual(len(request["messages"]), 1 + 2 * WINDOW_KEEP)
         self.assertEqual(request["messages"][1]["role"], "assistant")
         self.assertEqual(request["messages"][-1]["role"], "user")
+
+
+class SummaryRetryTest(unittest.TestCase):
+    """A summary too long: one correction, then no new paid attempt at every step."""
+
+    LONG = {"streszczenie": "x" * (SUMMARY_CHARS + 1)}
+
+    def summary_calls(self, client):
+        return [c for c in client.calls if "Dotychczasowe streszczenie" in json.dumps(c["messages"], ensure_ascii=False)]
+
+    def costs(self, kompan):
+        path = kompan.data / "koszty.jsonl"
+        return len(path.read_text(encoding="utf-8").splitlines())
+
+    def test_too_long_summary_is_corrected_and_saved(self):
+        kompan, client = make(A1, A2, self.LONG, SUMMARY, A3)
+        old = kompan.new()
+        old.answer(1)
+        kompan.new()
+        self.assertEqual(kompan.summary(), "Rozmawiali o meczu.")
+        self.assertEqual(old.folded, 1)
+        calls = self.summary_calls(client)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Streszczenie za długie: %d znaków" % (SUMMARY_CHARS + 1), calls[1]["messages"][-1]["content"])
+        self.assertEqual(self.costs(kompan), 5)  # every attempt is paid for and counted
+
+    def test_long_conversation_tries_the_summary_once(self):
+        steps = 3 * WINDOW_MAX
+        now = [datetime(2026, 12, 20, 10, tzinfo=timezone.utc)]
+        kompan, client = make(A1, *[A2] * steps, limit=1000, now=lambda: now[0])
+        client.answers[WINDOW_MAX + 1:WINDOW_MAX + 1] = [self.LONG, self.LONG]  # the fold before that answer
+        conversation = kompan.new()
+        for _ in range(steps):
+            conversation.answer(1)
+        self.assertEqual(len(self.summary_calls(client)), 2)  # the first answer and one correction
+        self.assertEqual(conversation.folded, 0)
+        self.assertEqual(self.costs(kompan), 1 + steps + 2)
+        self.assertTrue(conversation.summary_failed)
+        # After a restart, a new conversation does not try the old one again
+        again = Kompan(kompan.data, kompan.ai, costs=kompan.costs, run=kompan.run)
+        client.answers += [A3]
+        again.new()
+        self.assertEqual(len(self.summary_calls(client)), 2)
+        # A day later it is tried again and works
+        now[0] += SUMMARY_RETRY
+        client.answers += [SUMMARY, A3]
+        again.new()
+        self.assertEqual(len(self.summary_calls(client)), 3)
+        self.assertEqual(again.summary(), "Rozmawiali o meczu.")
+
+    def test_failed_correction_near_the_limit_is_an_error(self):
+        kompan, client = make(A1, A2, self.LONG, self.LONG, A3)
+        (kompan.data / "streszczenie.json").write_text(json.dumps({"tekst": "y" * SUMMARY_NEAR, "czas": ""}),
+                                                       encoding="utf-8")
+        old = kompan.new()
+        old.answer(1)
+        with self.assertLogs("kompan.rozmowa", level="ERROR"):
+            kompan.new()
+        self.assertEqual(old.folded, 0)
 
 
 class RestartTest(unittest.TestCase):
@@ -961,10 +1021,26 @@ class MessagesTest(unittest.TestCase):
     def test_nobody(self):
         kompan, client, mailbox, conversation = self.flow(A2)
         conversation.answer(4)  # Nikomu
+        # The text written with the proposal is not shown: the AI is asked again at once
+        self.assertEqual(len(client.calls), 2)
+        self.assertIn("Wybór: Nikomu. Nic nie zostało wysłane", client.calls[1]["messages"][-1]["content"][0]["text"])
         self.assertEqual(conversation.status, PYTANIE)
-        conversation.answer(1)
+        self.assertEqual(conversation.view()["tekst"], A2["wypowiedz"])
         self.assertEqual(mailbox.mails, [])
-        self.assertIn("Nic nie zostało wysłane", client.calls[1]["messages"][-1]["content"][0]["text"])
+
+    def test_dont_send_asks_the_ai_again(self):
+        kompan, client, mailbox, conversation = self.flow(A2)
+        conversation.answer(1)  # Mama
+        conversation.answer(3)  # To wszystko
+        self.assertEqual(texts(conversation.view()["opcje"]), [SEND, FIX, DONT_SEND])
+        conversation.answer(3)  # Nie wysyłaj
+        self.assertEqual(len(client.calls), 2)
+        told = client.calls[1]["messages"][-1]["content"][0]["text"]
+        self.assertIn("Wybór: Nie wysyłaj. Nic nie zostało wysłane", told)
+        self.assertIn("nie mów, że list wyszedł", told)
+        self.assertEqual(conversation.view()["tekst"], A2["wypowiedz"])  # not "Coś jeszcze?" written with the letter
+        self.assertIsNone(conversation.message)
+        self.assertEqual(mailbox.mails, [])
 
     def test_a_poem_goes_whole_in_one_mail_verse_under_verse(self):
         _, _, mailbox, conversation = self.flow(A2, names=["Mama"], message=WIERSZ, poem=True)

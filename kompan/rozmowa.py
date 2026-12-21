@@ -18,7 +18,7 @@ import json
 import logging
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
@@ -122,6 +122,14 @@ TEXT_LINES = 7
 OPTION_CHARS = 60
 TITLE_CHARS = 60
 SUMMARY_CHARS = 4000  # the prompt asks for 2000; much more than that is a bad answer
+SUMMARY_TARGET = 2000  # what the prompt asks for - the correction asks for it again
+SUMMARY_NEAR = 3000  # the old summary this long and a failed summary: an error in the log
+# After a failed summary (too long even after the correction) a conversation is
+# not summed up again before this: every attempt is paid for
+SUMMARY_RETRY = timedelta(hours=24)
+SUMMARY_TOO_LONG = ("Streszczenie za długie: {} znaków. Skróć je do {} znaków, "
+                    "wyrzucając najstarsze i najmniej ważne rzeczy.")
+SUMMARY_EMPTY = "Streszczenie jest puste. Napisz je."
 MIN_OPTIONS, MAX_OPTIONS = 2, 4
 ATTEMPTS = 3  # AI answers per step: the first and up to 2 corrections
 
@@ -191,7 +199,10 @@ FOR = "Do: {}."
 SEND_ASK = "Wysłać?"
 FIX_MESSAGE = ("Popraw wiadomość. Dopytaj, co w niej zmienić, a potem zaproponuj ją jeszcze raz "
                "w polu przekaz; odbiorcy zostają ci sami: {}.")
-NOT_SENT = " (Nic nie zostało wysłane.)"
+# Nie wysyłaj / Nikomu: the text written with the proposal is not shown (it was
+# written as if the letter went) - the AI is asked again
+NOT_SENT_ASK = ("{}. Nic nie zostało wysłane. Twoja poprzednia wypowiedź nie została pokazana, "
+                "odpowiedz od nowa; nie mów, że list wyszedł.")
 # After Wyślij: a screen saying what really happened (perfective, no gender forms),
 # then Dalej. AP waits for the answer up to 10 s - the sending gets a few of them.
 SEND_WAIT = 4.0  # [s] + recording the result; AP waits 10 s
@@ -1025,18 +1036,34 @@ class Kompan:
             start = conversation.folded
             if upto <= start or self.costs.over_limit(CONVERSATION) or out_of_credit(self.ai):
                 return
+            failed = conversation.summary_failed
+            if failed and self.costs.now() - datetime.fromisoformat(failed) < SUMMARY_RETRY:
+                return
             exchanges = "\n\n".join(conversation.exchange(step) for step in conversation.steps[start:upto])
             message = (f"{self.state_for_ai()}\n\n"
                        f"Dotychczasowe streszczenie:\n{self.summary() or '(jeszcze puste)'}\n\n"
                        f"Nowy fragment rozmowy:\n{exchanges}")
-            try:
-                answer = self.ai.ask(conversation.log, "streszczenie", SUMMARY_PROMPT,
-                                     [{"role": "user", "content": message}], SUMMARY_SCHEMA)
-            except AIError:
-                return  # the error is in the log
-            text = answer["streszczenie"].strip()
-            if not 1 <= len(text) <= SUMMARY_CHARS:
-                conversation.log.write("streszczenie_odrzucone", znakow=len(text))
+            messages = [{"role": "user", "content": message}]
+            # The first answer and one correction in the same call
+            for attempt in (1, 2):
+                try:
+                    answer = self.ai.ask(conversation.log, "streszczenie", SUMMARY_PROMPT, messages, SUMMARY_SCHEMA)
+                except AIError:
+                    return  # the error is in the log
+                text = answer["streszczenie"].strip()
+                if 1 <= len(text) <= SUMMARY_CHARS:
+                    break
+                conversation.log.write("streszczenie_odrzucone", znakow=len(text), proba=attempt)
+                fix = SUMMARY_TOO_LONG.format(len(text), SUMMARY_TARGET) if text else SUMMARY_EMPTY
+                messages = messages + [
+                    {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
+                    {"role": "user", "content": fix}]
+            else:
+                conversation.set_summary_failed(self.costs.now().isoformat(timespec="seconds"))
+                old = len(self.summary())
+                # The old summary near the limit: Kompan's memory may stay as it is - the owner should know
+                log = logger.error if old >= SUMMARY_NEAR else logger.warning
+                log("summary rejected after correction id=%s chars=%s old_chars=%s", conversation.id, len(text), old)
                 return
             _write_json(self.data / "streszczenie.json", {
                 "tekst": text, "czas": datetime.now(timezone.utc).isoformat(timespec="seconds")})
@@ -1069,6 +1096,7 @@ class Conversation:
         self.status = MYSLI
         self.opening = ""  # the first message to the AI
         self.folded = 0  # this many first steps are already in the summary
+        self.summary_failed = ""  # when the last summary failed (ISO time) or ""
         # The review in progress: {"wpisy": [ids], "etap": "lista" | "wpis", "i": entry shown}
         self.review: dict | None = None
         # Passing something on in progress: {"etap": "kto" | "jeszcze" | "potwierdz",
@@ -1104,6 +1132,7 @@ class Conversation:
         """The state from stan.json (_state)."""
         self.steps, self.status = saved["kroki"], saved["status"]
         self.opening, self.folded = saved["otwarcie"], saved["streszczone"]
+        self.summary_failed = saved.get("summary_failed", "")
         self.review = saved.get("przeglad")
         self.message, self.fix_for = saved.get("przekaz"), saved.get("poprawa", [])
         self.info = saved.get("informacja", "")
@@ -1354,7 +1383,13 @@ class Conversation:
     def set_folded(self, upto: int) -> None:
         with self._lock:
             self.folded = upto
+            self.summary_failed = ""
             self.log.write("streszczone", do_kroku=upto)
+            self._save()
+
+    def set_summary_failed(self, when: str) -> None:
+        with self._lock:
+            self.summary_failed = when
             self._save()
 
     # --- what AP does -----------------------------------------------------
@@ -1612,8 +1647,7 @@ class Conversation:
             self._save()
             return ""
         if chosen in (DONT_SEND, NOBODY):
-            self.reply_to = None
-            return self._message_end(NOT_SENT, "nie")
+            return self._not_sent(chosen)
         if chosen == FIX:
             self.fix_for = flow["odbiorcy"]
             self.message = None
@@ -1840,6 +1874,15 @@ class Conversation:
         self.status = PYTANIE
         self._shown()
         self._save()
+
+    def _not_sent(self, chosen: str) -> str:
+        """Nie wysyłaj / Nikomu: the AI is asked again."""
+        self.reply_to = None
+        self.message = None
+        self.letter_closed = True
+        self.log.write("przekaz_koniec", wynik="nie")
+        self._tell(CHOICE + NOT_SENT_ASK.format(chosen))
+        return ""
 
     def _message_end(self, info: str, result: str) -> str:
         self.info += info
@@ -2193,7 +2236,7 @@ class Conversation:
     def _state(self) -> dict:
         return {
             "id": self.id, "status": self.status, "otwarcie": self.opening,
-            "streszczone": self.folded, "przeglad": self.review, "przekaz": self.message,
+            "streszczone": self.folded, "summary_failed": self.summary_failed, "przeglad": self.review, "przekaz": self.message,
             "poprawa": self.fix_for, "informacja": self.info, "odpowiedz_na": self.reply_to,
             "czytanie": self.reading, "wiersz": self.poem, "poprawiany_wiersz": self.fixing,
             "wysylany_wiersz": self.sending, "migawka": self.snapshot, "lista": self.choosing,

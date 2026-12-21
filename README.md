@@ -50,3 +50,13 @@ docker compose down                                    # zatrzymanie
 python play.py scenariusz/sala_pod_zegarem.md          # zagraj w terminalu (numer opcji; r - od nowa, q - koniec)
 python -m engine.check scenariusz/sala_pod_zegarem.md  # sprawdź scenariusz
 ```
+
+## Aktualizacja na komputerze z AP
+
+Przy starcie komputera aktualizacja przebudowuje obraz i ma na to ograniczony czas (180 s). Zmiana samego kodu buduje się w kilka sekund, bo biblioteki są w warstwach z pamięci podręcznej. Obraz bazowy jest przypięty po digeście (`FROM python:3.12-slim@sha256:…` w `Dockerfile`, pilnuje tego `tests/test_dockerfile.py`), więc odświeżenie `python:3.12-slim` w Docker Hub tego nie psuje.
+
+**Przed scaleniem zmiany, która unieważnia warstwy z bibliotekami**, przebuduj obraz na komputerze z AP przez SSH (`docker compose build` w gałęzi ze zmianą), żeby start zmieścił się w limicie. Dotyczy to:
+- zmiany obrazu bazowego (nowy digest - świadome podbicie, opis w `Dockerfile`),
+- zmian w `Dockerfile` w warstwach przed kodem,
+- zmian w `requirements*.txt`,
+- nowej gry wbudowanej (nowe nagrania lektora w obrazie).

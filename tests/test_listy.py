@@ -20,8 +20,8 @@ from kompan.rozmowa import (DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, 
                             LETTER_OTHER, LIMIT, NEXT, NO, NOBODY, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES,
                             ZMIEN_TEMAT, Kompan)
 from kompan.skills.letters import (DRAFT_ASK, END, INVITATION, IS_IT_RIGHT, LETTERS, MORE_TOPICS,  # noqa: E402
-                                   NEW_LETTER, NO_PEOPLE, NO_POEM, NOT_SENT_END, OTHER_TOPIC, POEM, PROMPT,
-                                   PUT_AWAY_END, QUESTION, SOMEONE_ELSE, WHAT_ASK, WHICH_POEM, WHO_ASK)
+                                   NEW_LETTER, NEW_TOPIC, NO_PEOPLE, NOT_SENT_END, OPEN_TOPIC, OTHER, OTHER_TOPIC, PROMPT,
+                                   PUT_AWAY_END, QUESTION, SETTLED_TOPIC, SOMEONE_ELSE, THANKS, TOPICS, WHAT_ASK, WHO_ASK)
 from kreator.ai import AI  # noqa: E402
 
 try:
@@ -93,8 +93,9 @@ class WholeLetterTest(unittest.TestCase):
         self.assertEqual(texts(view["opcje"]), ["Jurek", "Sąsiad", THATS_ALL])  # Komuś jeszcze?
         view = choose(session, THATS_ALL)
         self.assertEqual(view["tekst"], WHAT_ASK)
-        self.assertEqual(texts(view["opcje"]), [INVITATION, QUESTION, "Prośba", MORE_TOPICS])
+        self.assertEqual(texts(view["opcje"]), [NEW_TOPIC, QUESTION, THANKS, MORE_TOPICS])
         self.assertEqual(client.calls, [])  # no AI so far
+        choose(session, MORE_TOPICS)
         view = choose(session, INVITATION)
         # The AI: its own prompt, the knowledge of the user, who and what for sure
         call = client.calls[0]
@@ -236,37 +237,37 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(view["status"], PRZEKAZ)
 
 
-class PoemTest(unittest.TestCase):
-    def test_a_saved_poem_goes_unchanged(self):
-        saved = "Deszcz za oknem\nliście w kałuży\n\nA ja czekam\nna Ciebie"
-        changed = said("Dobrze.", "A", "B", letter=True,
-                       message=("Wysłać?", "Zupełnie inny wiersz\nod AI", ["Mama"], "", "Jesień"), poem=True)
-        kompan, client, mailbox = setup(changed)
-        kompan.poems.save("Jesień", saved, "r1")
-        session = kompan.letters.start()
-        choose(session, "Mama")
-        choose(session, THATS_ALL)
-        choose(session, MORE_TOPICS)
-        choose(session, MORE_TOPICS)
-        view = choose(session, POEM)
-        self.assertEqual((view["tekst"], texts(view["opcje"])), (WHICH_POEM, ["Jesień", NO_POEM]))
-        choose(session, "Jesień")
-        self.assertIn("Ta osoba chce wysłać swój zapisany wiersz „Jesień”", told(client))
-        choose(session, SEND)
-        self.assertIn(saved, mailbox.mails[0][2])
-        self.assertNotIn("od AI", mailbox.mails[0][2])
-
-    def test_no_poems_no_topic(self):
+class TopicsTest(unittest.TestCase):
+    def test_the_order_and_no_poem(self):
         kompan, _, _ = setup()
+        kompan.poems.save("Jesień", "Deszcz", "r1")
         session = kompan.letters.start()
         choose(session, "Mama")
         choose(session, THATS_ALL)
-        seen = set()
+        seen = []
         for _ in range(3):
-            seen.update(texts(session.view()["opcje"]))
+            seen += [t for t in texts(session.view()["opcje"]) if t != MORE_TOPICS]
             choose(session, MORE_TOPICS)
-        self.assertNotIn(POEM, seen)
-        self.assertIn("Coś innego", seen)
+        self.assertEqual(seen, TOPICS)
+        self.assertEqual(seen, ["Nowy temat", "Pytanie", "Podziękowanie", "Prośba",
+                                "Zaproszenie / propozycja spotkania", "Życzenia / pozdrowienia", "Coś innego"])
+
+    def test_an_open_topic_is_settled_with_the_ai(self):
+        for topic in (NEW_TOPIC, OTHER):
+            kompan, client, _ = setup(DETAILS, SUMMED_UP, DETAILS)
+            session = to_mama(kompan, topic)
+            self.assertIn(f"Do: Mama.\nSprawa: {OPEN_TOPIC}.", told(client))
+            choose(session, "W niedzielę na obiad")
+            choose(session, NO)
+            self.assertIn(f"sprawa ({SETTLED_TOPIC}) zostają", told(client))
+
+    def test_other_proposals_many_times_stay_in_the_letter(self):
+        kompan, client, _ = setup(*[DETAILS] * 6)
+        session = to_mama(kompan, NEW_TOPIC)
+        for _ in range(5):
+            view = choose(session, INNE_PROPOZYCJE)
+            self.assertIn(LETTER_OTHER, told(client))
+            self.assertEqual(view["status"], PYTANIE)
 
 
 class PutAwayTest(unittest.TestCase):
@@ -307,20 +308,6 @@ class PutAwayTest(unittest.TestCase):
         self.assertEqual(session.view()["status"], END)
         self.assertEqual(kompan.letters.draft_id(), "")
         self.assertEqual(kompan.letters.start().view()["tekst"], WHO_ASK)
-
-    def test_a_poem_removed_meanwhile(self):
-        kompan, client, _ = setup()
-        poem, _ = kompan.poems.save("Jesień", "Deszcz\nliście", "r1")
-        session = kompan.letters.start()
-        choose(session, "Mama")
-        choose(session, THATS_ALL)
-        choose(session, MORE_TOPICS)
-        choose(session, MORE_TOPICS)
-        choose(session, POEM)
-        kompan.poems.remove(poem["id"])
-        session._setup_answer("Jesień")  # chosen on the screen from before the removal
-        self.assertEqual(session.view()["tekst"], WHICH_POEM)
-        self.assertEqual(client.calls, [])
 
     def test_a_letter_survives_a_restart(self):
         kompan, client, _ = setup(DETAILS)
