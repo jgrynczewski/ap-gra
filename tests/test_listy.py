@@ -298,6 +298,30 @@ class PutAwayTest(unittest.TestCase):
         self.assertEqual(choose(again, NEW_LETTER)["tekst"], WHO_ASK)
         self.assertEqual(kompan.letters.draft_id(), session.id)  # still waits
 
+    def test_leaving_after_sending_leaves_nothing_put_away(self):
+        kompan, client, mailbox = setup(LETTER)
+        session = to_mama(kompan)
+        view = choose(session, SEND)
+        self.assertEqual(view["tekst"], "Wiadomość wysłana do: Mama.")
+        session.leave()  # ZAKOŃCZ instead of Dalej
+        self.assertEqual(session.view()["status"], END)
+        self.assertEqual(kompan.letters.draft_id(), "")
+        self.assertEqual(kompan.letters.start().view()["tekst"], WHO_ASK)
+
+    def test_a_poem_removed_meanwhile(self):
+        kompan, client, _ = setup()
+        poem, _ = kompan.poems.save("Jesień", "Deszcz\nliście", "r1")
+        session = kompan.letters.start()
+        choose(session, "Mama")
+        choose(session, THATS_ALL)
+        choose(session, MORE_TOPICS)
+        choose(session, MORE_TOPICS)
+        choose(session, POEM)
+        kompan.poems.remove(poem["id"])
+        session._setup_answer("Jesień")  # chosen on the screen from before the removal
+        self.assertEqual(session.view()["tekst"], WHICH_POEM)
+        self.assertEqual(client.calls, [])
+
     def test_a_letter_survives_a_restart(self):
         kompan, client, _ = setup(DETAILS)
         session = to_mama(kompan)

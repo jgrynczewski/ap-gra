@@ -21,7 +21,7 @@ from typing import Callable
 from kreator.ai import AI
 from kreator.rozmowa import new_id
 
-from ..rozmowa import (ANYONE_ELSE, EVERYBODY, LETTER_GO_ON, LETTER_LATER, MORE_PEOPLE,
+from ..rozmowa import (ANYONE_ELSE, EVERYBODY, LETTER_GO_ON, LETTER_LATER, MORE_PEOPLE, NEXT,
                        NO, NOBODY, ONLY, PRZEKAZ, PYTANIE, SCHEMA, THATS_ALL, WHO_REPLY, YES, BLAD, LIMIT, MYSLI,
                        Conversation, ConversationError, _write_json, paged, problems, stamp)
 from .base import Work
@@ -272,7 +272,10 @@ class LetterSession(Conversation):
             elif chosen == NO_POEM:
                 self._stage("what")
             else:
-                poem = next(p for p in self.kompan.poems.all() if p["tytul"] == chosen)
+                poem = next((p for p in self.kompan.poems.all() if p["tytul"] == chosen), None)
+                if poem is None:  # removed meanwhile
+                    self._stage("poem")
+                    return
                 self.sending = {"id": poem["id"], "tytul": poem["tytul"], "tekst": poem["tekst"]}
                 setup["topic"] = POEM
                 self._start_ai()
@@ -383,7 +386,9 @@ class LetterSession(Conversation):
         """ZAKOŃCZ in the middle of a letter: it is put away, nothing is lost."""
         super().leave()
         with self._lock:
-            if self.status not in (SETUP, END) and self.steps:
+            if self.status == PRZEKAZ and self.message and self.message["etap"] == "wynik":
+                self._message_answer(NEXT)  # already sent: closed, as after Dalej
+            elif self.status not in (SETUP, END) and self.steps:
                 self.letters.put_away(self)
 
     def can_go_back(self) -> bool:
