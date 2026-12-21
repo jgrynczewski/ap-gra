@@ -199,7 +199,10 @@ FOR = "Do: {}."
 SEND_ASK = "Wysłać?"
 FIX_MESSAGE = ("Popraw wiadomość. Dopytaj, co w niej zmienić, a potem zaproponuj ją jeszcze raz "
                "w polu przekaz; odbiorcy zostają ci sami: {}.")
-NOT_SENT = " (Nic nie zostało wysłane.)"
+# Nie wysyłaj / Nikomu: the text written with the proposal is not shown (it was
+# written as if the letter went) - the AI is asked again
+NOT_SENT_ASK = ("{}. Nic nie zostało wysłane. Twoja poprzednia wypowiedź nie została pokazana, "
+                "odpowiedz od nowa; nie mów, że list wyszedł.")
 # After Wyślij: a screen saying what really happened (perfective, no gender forms),
 # then Dalej. AP waits for the answer up to 10 s - the sending gets a few of them.
 SEND_WAIT = 4.0  # [s] + recording the result; AP waits 10 s
@@ -1608,7 +1611,11 @@ class Conversation:
             return ""
         if chosen in (DONT_SEND, NOBODY):
             self.reply_to = None
-            return self._message_end(NOT_SENT, "nie")
+            self.message = None
+            self.letter_closed = True
+            self.log.write("przekaz_koniec", wynik="nie")
+            self._tell(CHOICE + NOT_SENT_ASK.format(chosen))
+            return ""
         if chosen == FIX:
             self.fix_for = flow["odbiorcy"]
             self.message = None

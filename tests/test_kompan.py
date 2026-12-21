@@ -1021,10 +1021,26 @@ class MessagesTest(unittest.TestCase):
     def test_nobody(self):
         kompan, client, mailbox, conversation = self.flow(A2)
         conversation.answer(4)  # Nikomu
+        # The text written with the proposal is not shown: the AI is asked again at once
+        self.assertEqual(len(client.calls), 2)
+        self.assertIn("Wybór: Nikomu. Nic nie zostało wysłane", client.calls[1]["messages"][-1]["content"][0]["text"])
         self.assertEqual(conversation.status, PYTANIE)
-        conversation.answer(1)
+        self.assertEqual(conversation.view()["tekst"], A2["wypowiedz"])
         self.assertEqual(mailbox.mails, [])
-        self.assertIn("Nic nie zostało wysłane", client.calls[1]["messages"][-1]["content"][0]["text"])
+
+    def test_dont_send_asks_the_ai_again(self):
+        kompan, client, mailbox, conversation = self.flow(A2)
+        conversation.answer(1)  # Mama
+        conversation.answer(3)  # To wszystko
+        self.assertEqual(texts(conversation.view()["opcje"]), [SEND, FIX, DONT_SEND])
+        conversation.answer(3)  # Nie wysyłaj
+        self.assertEqual(len(client.calls), 2)
+        told = client.calls[1]["messages"][-1]["content"][0]["text"]
+        self.assertIn("Wybór: Nie wysyłaj. Nic nie zostało wysłane", told)
+        self.assertIn("nie mów, że list wyszedł", told)
+        self.assertEqual(conversation.view()["tekst"], A2["wypowiedz"])  # not "Coś jeszcze?" written with the letter
+        self.assertIsNone(conversation.message)
+        self.assertEqual(mailbox.mails, [])
 
     def test_a_poem_goes_whole_in_one_mail_verse_under_verse(self):
         _, _, mailbox, conversation = self.flow(A2, names=["Mama"], message=WIERSZ, poem=True)
