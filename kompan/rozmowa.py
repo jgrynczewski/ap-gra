@@ -683,7 +683,8 @@ class Kompan:
                  send: Callable[..., None] | None = None,
                  fetch: Callable[[Callable[[bytes], None]], None] | None = None,
                  search_limit: int = 0, search_ai: AI | None = None,
-                 conversation_settings: SkillSettings | None = None):
+                 conversation_settings: SkillSettings | None = None,
+                 letters_settings: SkillSettings | None = None, letters_ai: AI | None = None):
         self.data = data
         self.ai = ai
         self.narrator = narrator  # tools.nagraj.Narrator or None (no recordings)
@@ -708,9 +709,19 @@ class Kompan:
         self.mailbox = Mailbox(self.correspondence, self.reply)
         self.checker = Checker(fetch, self.correspondence, self.record_message) if fetch else None
         self.poems = Poems(data)
-        # Skills and outputs (docs/kompan.md -> Umiejętności); today the conversation only
-        self.skills = Skills([ConversationSkill(self, conversation_settings or SkillSettings(
-            model=getattr(ai, "model", ""), effort=getattr(ai, "effort", "")))])
+        # Skills and outputs (docs/kompan.md -> Umiejętności)
+        from .skills.letters import LETTERS, LettersSkill  # it is built on Conversation (below)
+
+        conversation_settings = conversation_settings or SkillSettings(
+            model=getattr(ai, "model", ""), effort=getattr(ai, "effort", ""))
+        # Listy: the conversation's model unless set (AP_KOMPAN_LISTY_*), its own AI for the costs
+        letters_settings = letters_settings or SkillSettings(conversation_settings.model,
+                                                             conversation_settings.effort)
+        letters_ai = letters_ai or AI(client=getattr(ai, "_client", None), model=letters_settings.model,
+                                      effort=letters_settings.effort)
+        letters_ai.on_usage = self.costs.for_skill(LETTERS)
+        self.letters = LettersSkill(self, letters_settings, letters_ai)
+        self.skills = Skills([ConversationSkill(self, conversation_settings), self.letters])
         self.outputs = Outputs([SendOutput(self.outbox, self.people.user), SaveOutput(self.poems)])
         self.state = State(data, self.state_sources())
         self.conversations_dir = data / "rozmowy"
@@ -730,7 +741,8 @@ class Kompan:
         path = self.data / "streszczenie.json"
         return json.loads(path.read_text(encoding="utf-8"))["tekst"] if path.is_file() else ""
 
-    def system(self) -> list[dict]:
+    def system(self, prompt: str = PROMPT) -> list[dict]:
+        """prompt - the rules of the skill (the conversation's by default)."""
         start = self.start_notes()
         known = (f"{self.state_for_ai()}\n\n"
                  "## Pamięć (może być nieaktualna)\n\n"
@@ -738,7 +750,7 @@ class Kompan:
                  + "Twoje notatki (pole zapamietaj) są zawsze na końcu ostatniej wiadomości, z dniem zapisu.\n\n"
                  f"### Streszczenie wcześniejszych rozmów\n\n{self.summary() or 'To Wasza pierwsza rozmowa.'}")
         # The cache ends here: the rules, the state and what is known change rarely
-        return [{"type": "text", "text": PROMPT},
+        return [{"type": "text", "text": prompt},
                 {"type": "text", "text": known, "cache_control": {"type": "ephemeral"}}]
 
     # --- the state: what the code knows for sure (kompan/stan.py) --------
@@ -816,15 +828,15 @@ class Kompan:
         log.write("szukanie_wynik", tekst=text, zrodla=sites)
         return SEARCH_RESULT.format(zapytanie=query, tekst=text, zrodla=", ".join(sites) or "brak")
 
-    def with_notes(self, messages: list[dict]) -> list[dict]:
+    def with_notes(self, messages: list[dict], mail: bool = True) -> list[dict]:
         """The notes go after the last cache point: a new note then costs only
         its own tokens, not a re-read of the whole conversation (in the system
         prompt it broke the cache on every saved note)."""
         last = messages[-1]
         content = last["content"]
         blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
-        blocks.append({"type": "text", "text": f"Twoje notatki (pole zapamietaj):\n{self.notes.for_ai()}\n\n"
-                                               f"{self.mail_for_ai()}"})
+        notes = f"Twoje notatki (pole zapamietaj):\n{self.notes.for_ai()}"
+        blocks.append({"type": "text", "text": f"{notes}\n\n{self.mail_for_ai()}" if mail else notes})
         return messages[:-1] + [{"role": last["role"], "content": blocks}]
 
     def mail_for_ai(self) -> str:
@@ -1059,6 +1071,10 @@ class Kompan:
 
 
 class Conversation:
+    # The skill whose AI, costs and limit this is; a skill built on the
+    # conversation (kompan/skills/letters.py) changes these and the hooks below
+    skill = CONVERSATION
+    folds = True  # older exchanges go to the summary of all conversations
     @property
     def status(self) -> str:
         return self._status
@@ -1110,22 +1126,28 @@ class Conversation:
         self.no_credit = False  # the last failure (BLAD) was no credit for the AI - AP says so
         state = directory / "stan.json"
         if state.is_file():
-            saved = json.loads(state.read_text(encoding="utf-8"))
-            self.steps, self.status = saved["kroki"], saved["status"]
-            self.opening, self.folded = saved["otwarcie"], saved["streszczone"]
-            self.summary_failed = saved.get("summary_failed", "")
-            self.review = saved.get("przeglad")
-            self.message, self.fix_for = saved.get("przekaz"), saved.get("poprawa", [])
-            self.info = saved.get("informacja", "")
-            self.reply_to, self.reading = saved.get("odpowiedz_na"), saved.get("czytanie")
-            self.poem = saved.get("wiersz")
-            self.fixing = saved.get("poprawiany_wiersz", "")
-            self.letter_closed = saved.get("letter_closed", False)
-            self.sending = saved.get("wysylany_wiersz")
-            self.snapshot = saved.get("migawka")
-            self.choosing = saved.get("lista")
-            self.offline = saved.get("bez_internetu", False)
-            self.no_credit = saved.get("brak_srodkow", False)
+            self._restore(json.loads(state.read_text(encoding="utf-8")))
+
+    def _restore(self, saved: dict) -> None:
+        """The state from stan.json (_state)."""
+        self.steps, self.status = saved["kroki"], saved["status"]
+        self.opening, self.folded = saved["otwarcie"], saved["streszczone"]
+        self.summary_failed = saved.get("summary_failed", "")
+        self.review = saved.get("przeglad")
+        self.message, self.fix_for = saved.get("przekaz"), saved.get("poprawa", [])
+        self.info = saved.get("informacja", "")
+        self.reply_to, self.reading = saved.get("odpowiedz_na"), saved.get("czytanie")
+        self.poem = saved.get("wiersz")
+        self.fixing = saved.get("poprawiany_wiersz", "")
+        self.letter_closed = saved.get("letter_closed", False)
+        self.sending = saved.get("wysylany_wiersz")
+        self.snapshot = saved.get("migawka")
+        self.choosing = saved.get("lista")
+        self.offline = saved.get("bez_internetu", False)
+        self.no_credit = saved.get("brak_srodkow", False)
+
+    def _ai(self) -> AI:
+        return self.kompan.ai
 
     # --- the AI in the background ---------------------------------------
 
@@ -1153,14 +1175,14 @@ class Conversation:
         try:
             if before:
                 before()
-            if self.kompan.costs.over_limit(CONVERSATION):
+            if self.kompan.costs.over_limit(self.skill):
                 with self._lock:
                     if generation == self._generation:
                         self.status = LIMIT
                         self.log.write("limit_dzienny", usd=round(self.kompan.costs.today(), 4))
                         self._save()
                 return
-            if out_of_credit(self.kompan.ai):
+            if out_of_credit(self._ai()):
                 # No credit a moment ago: the same error again, without asking the AI
                 with self._lock:
                     if generation == self._generation:
@@ -1175,7 +1197,7 @@ class Conversation:
                     upto = len(self.steps) - WINDOW_KEEP
                 else:
                     upto = 0
-            if upto:
+            if upto and self.folds:
                 self.kompan.fold(self, upto)
             # WRÓĆ meanwhile: the AI stops at once, not paid for to the end
             answer = self._valid_answer(cancelled=lambda: generation != self._generation)
@@ -1264,13 +1286,10 @@ class Conversation:
         with self._lock:
             messages = self._messages()
         for attempt in range(1, ATTEMPTS + 1):
-            answer = self.kompan.ai.ask(self.log, "rozmowa", self.kompan.system(),
-                                        self.kompan.with_notes(messages), SCHEMA, cancelled=cancelled)
+            answer = self._ask_ai(messages, cancelled)
             search = self.kompan.search_on()
             listed = bool(self.kompan.list_people())
-            found = problems(answer, self.kompan.message_people() + self._reply_people(),
-                             self.kompan.outbox.sent_proposals(self.id), search, listed,
-                             [e["id"] for e in self.kompan.notes.entries()])
+            found = self._problems(answer, search, listed)
             if not found:
                 proposal = answer["przekaz"]
                 summing_up = bool(answer.get("podsumowanie"))
@@ -1311,6 +1330,16 @@ class Conversation:
                 {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
                 {"role": "user", "content": "Popraw: " + "; ".join(found)}]
         raise AIError(f"odpowiedź AI łamie zasady po {ATTEMPTS} próbach")
+
+    def _ask_ai(self, messages: list[dict], cancelled: Callable[[], bool] | None) -> dict:
+        """One AI answer (schema-valid, not checked yet)."""
+        return self.kompan.ai.ask(self.log, "rozmowa", self.kompan.system(), self.kompan.with_notes(messages),
+                                  SCHEMA, cancelled=cancelled)
+
+    def _problems(self, answer: dict, search: bool, listed: bool) -> list[str]:
+        return problems(answer, self.kompan.message_people() + self._reply_people(),
+                        self.kompan.outbox.sent_proposals(self.id), search, listed,
+                        [e["id"] for e in self.kompan.notes.entries()])
 
     def _sent_text(self, proposal: dict) -> str:
         """The text to pass on: a poem in a conversation sending a saved poem - that poem unchanged."""
@@ -1406,7 +1435,7 @@ class Conversation:
                     record, sending = self._letter_start(), []
                 else:
                     if last.get("podsumowanie"):
-                        message = CHOICE + SUMMARY_ANSWERS[chosen]
+                        message = CHOICE + self._summary_answer(chosen)
                     elif self._in_letter(last) and chosen == INNE_PROPOZYCJE:
                         message = LETTER_OTHER
                     else:
@@ -1437,6 +1466,14 @@ class Conversation:
         if record:
             self._record(record if isinstance(record, list) else [record])
 
+    def _summary_answer(self, chosen: str) -> str:
+        """Tak / Nie / Popraw under a summed up letter, as the AI hears it."""
+        return SUMMARY_ANSWERS[chosen]
+
+    def _news(self) -> str:
+        """What happened meanwhile, for the AI: messages sent, new mail."""
+        return self.kompan.outbox.news() + self._mail_news()
+
     def _choose(self, message: str) -> None:
         """The user's answer to the AI's question goes to the AI."""
         if self.kompan.notes.review_due():
@@ -1447,7 +1484,7 @@ class Conversation:
         """The user's choice (with what the AI should know) goes to the AI."""
         # What happened meanwhile is kept apart too: WRÓĆ puts it back for the next choice
         # (news() and _mail_news() mark it as told already)
-        extra = self.info + self.kompan.outbox.news() + self._mail_news()
+        extra = self.info + self._news()
         self.info = ""
         self.steps[-1]["wybor"] = f"{stamp()} {message}{extra}{self._budget()}"
         self.steps[-1]["dodatek"] = extra
@@ -1475,7 +1512,7 @@ class Conversation:
 
     def _budget(self) -> str:
         """A few answers left today: the AI is told, so it can finish what is going on."""
-        left = self.kompan.costs.answers_left(skill=CONVERSATION)
+        left = self.kompan.costs.answers_left(skill=self.skill)
         if left is None or left > WARN_ANSWERS:
             return ""
         return BUDGET_LAST if left <= 1 else BUDGET.format(left)
@@ -1610,12 +1647,7 @@ class Conversation:
             self._save()
             return ""
         if chosen in (DONT_SEND, NOBODY):
-            self.reply_to = None
-            self.message = None
-            self.letter_closed = True
-            self.log.write("przekaz_koniec", wynik="nie")
-            self._tell(CHOICE + NOT_SENT_ASK.format(chosen))
-            return ""
+            return self._not_sent(chosen)
         if chosen == FIX:
             self.fix_for = flow["odbiorcy"]
             self.message = None
@@ -1842,6 +1874,15 @@ class Conversation:
         self.status = PYTANIE
         self._shown()
         self._save()
+
+    def _not_sent(self, chosen: str) -> str:
+        """Nie wysyłaj / Nikomu: the AI is asked again."""
+        self.reply_to = None
+        self.message = None
+        self.letter_closed = True
+        self.log.write("przekaz_koniec", wynik="nie")
+        self._tell(CHOICE + NOT_SENT_ASK.format(chosen))
+        return ""
 
     def _message_end(self, info: str, result: str) -> str:
         self.info += info
@@ -2093,7 +2134,7 @@ class Conversation:
             working = self._working == self._generation and self._working is not None
             last = self.steps[-1] if self.steps else None
             if (self.status == LIMIT and last and last["wybor"] and AFTER_LIMIT not in last["wybor"]
-                    and not self.kompan.costs.over_limit(CONVERSATION)):
+                    and not self.kompan.costs.over_limit(self.skill)):
                 # Yesterday's "few answers left" is not true any more - a new day, a new limit
                 stale = re.sub(BUDGET_PATTERN, "", last["wybor"]).replace(BUDGET_LAST, "")
                 last["wybor"] = f"{stale}{AFTER_LIMIT} {stamp()}"
@@ -2190,7 +2231,10 @@ class Conversation:
         return "internet" if self.offline else ""
 
     def _save(self) -> None:
-        _write_json(self.directory / "stan.json", {
+        _write_json(self.directory / "stan.json", self._state())
+
+    def _state(self) -> dict:
+        return {
             "id": self.id, "status": self.status, "otwarcie": self.opening,
             "streszczone": self.folded, "summary_failed": self.summary_failed, "przeglad": self.review, "przekaz": self.message,
             "poprawa": self.fix_for, "informacja": self.info, "odpowiedz_na": self.reply_to,
@@ -2198,4 +2242,4 @@ class Conversation:
             "wysylany_wiersz": self.sending, "migawka": self.snapshot, "lista": self.choosing,
             "bez_internetu": self.offline, "brak_srodkow": self.no_credit,
             "letter_closed": self.letter_closed,
-            "kroki": self.steps})
+            "kroki": self.steps}
