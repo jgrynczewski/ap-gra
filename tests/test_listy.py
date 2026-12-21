@@ -167,6 +167,24 @@ class WholeLetterTest(unittest.TestCase):
         session = kompan.letters.start()
         self.assertEqual(choose(session, NOBODY)["status"], END)
 
+    def test_a_letter_without_text_and_answers_is_taken(self):
+        # The real AI (2026-12-21): the letter with an empty text and no answers -
+        # they are never shown. Refused, it asked "Dopisujemy coś jeszcze?" again and again
+        bare = dict(LETTER, wypowiedz="", opcje=[])
+        kompan, client, mailbox = setup(bare)
+        view = to_mama(kompan).view()
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(view["status"], PRZEKAZ)
+        self.assertEqual(texts(view["opcje"]), [SEND, FIX, DONT_SEND])
+        choose(kompan.letters.get(view["id"]), SEND)
+        self.assertEqual([m[0] for m in mailbox.mails], ["mama@example.com"])
+
+    def test_without_a_letter_text_and_answers_are_needed(self):
+        kompan, client, _ = setup(said("", title="List"), DETAILS)
+        to_mama(kompan)
+        self.assertEqual(len(client.calls), 2)
+        self.assertIn("brak wypowiedzi", told(client))
+
     def test_fixed_buttons_while_writing(self):
         kompan, client, _ = setup(DETAILS, DETAILS, DETAILS)
         session = to_mama(kompan)
