@@ -14,7 +14,7 @@ Pomysł pochodzi z repozytorium `kompan` (gałąź `feat/user-context-system`), 
 - **Pyta tylko wtedy, gdy odpowiedź coś zmieni.** Unika ślepych uliczek, np. zgadywania koloru czapki („czerwony? zielony? niebieski?”), gdzie użytkownik w końcu mówi „tak” na odczepnego. Po dwóch nieudanych próbach w tej samej sprawie pyta, czy to w ogóle ważne
 - Rozmowa nie ma wyznaczonego końca. ZAKOŃCZ znaczy „na razie wychodzę”
 - Wejście do modułu, jak w grach: **WRÓĆ DO ROZMOWY** (ostatnia, kafelek mówi o czym), **NOWA ROZMOWA** (czyści tylko bieżący wątek, pamięć zostaje), **CO O MNIE WIESZ**. Przy pierwszym wejściu od razu nowa rozmowa
-- AI dostaje: notatki, krótkie streszczenie wcześniejszych rozmów i ostatnie 20-30 wymian. Starsze są co jakiś czas przenoszone do streszczenia, partiami, żeby działała pamięć podręczna API; stara rozmowa trafia tam w całości przed nową
+- AI dostaje: notatki, krótkie streszczenie wcześniejszych rozmów i ostatnie 20-30 wymian. Starsze są co jakiś czas przenoszone do streszczenia, partiami, żeby działała pamięć podręczna API; stara rozmowa trafia tam w całości przed nową. Za długie streszczenie (ponad 4000 znaków): jedna poprawka w tym samym wywołaniu; gdy i ona nie wyjdzie, ta rozmowa nie jest streszczana przez 24 h (każda próba kosztuje), a przy starym streszczeniu bliskim limitu w logu jest ERROR (ablelab-plany#148)
 - Bez internetu w pierwszej wersji: Kompan zna datę i notatki, a o bieżących sprawach mówi, że nie wie
 
 ### Charakter
