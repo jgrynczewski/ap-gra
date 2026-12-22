@@ -312,6 +312,14 @@ class TopicsTest(unittest.TestCase):
         # All the rejected ones of this letter, each once
         self.assertIn("«W niedzielę na obiad» | «W sobotę na kawę» | «Spacer w parku».", told(client))
 
+    def test_show_the_letter_is_never_rejected(self):
+        kompan, client, _ = setup(MORE, MORE)
+        session = to_mama(kompan)
+        choose(session, INNE_PROPOZYCJE)
+        # The way out to the letter stays: the AI is not told to drop it
+        self.assertIn("«Zapytaj, co u niej».", told(client))
+        self.assertNotIn("«To wszystko, pokaż list»", told(client))
+
 
 class PutAwayTest(unittest.TestCase):
     def test_put_away_and_go_on_where_it_stopped(self):

@@ -15,6 +15,7 @@ are the conversation's ones. AP shows it like a conversation.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -69,6 +70,7 @@ NOT_SENT_END = "List nie został wysłany."
 PUT_AWAY_END = "List odłożony. Wróci przy następnym pisaniu listu."
 DRAFT_ASK = "Czeka odłożony list do: {names}, „{title}”. Piszemy go dalej?"
 NEW_LETTER = "Nowy list"
+SHOW_LETTER = re.compile(r"to wszystko", re.I)  # "To wszystko, pokaż list" is the way out, never rejected
 SENTENCES_CHARS = 600  # 2-3 sentences from the conversation (context["sentences"])
 
 # The first message to the AI
@@ -329,7 +331,7 @@ class LetterSession(Conversation):
         rejected = []
         for step in self.steps:
             if step is self.steps[-1] or LETTER_OTHER in (step["wybor"] or ""):
-                rejected += [o for o in step["ai"]["opcje"] if o not in rejected]
+                rejected += [o for o in step["ai"]["opcje"] if o not in rejected and not SHOW_LETTER.search(o)]
         return rejected
 
     def _proposal(self, proposal: dict) -> dict | None:
