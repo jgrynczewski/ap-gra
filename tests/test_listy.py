@@ -19,7 +19,7 @@ from kompan.koszty import CONVERSATION, Costs  # noqa: E402
 from kompan.rozmowa import (DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, LETTER_GO_ON, LETTER_LATER,  # noqa: E402
                             LETTER_OTHER, LIMIT, NEXT, NO, NOBODY, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES,
                             ZMIEN_TEMAT, Kompan)
-from kompan.skills.letters import (DRAFT_ASK, END, INVITATION, IS_IT_RIGHT, LETTERS,  # noqa: E402
+from kompan.skills.letters import (DRAFT_ASK, END, GREETING_END, INVITATION, NOT_SUMMED_UP, IS_IT_RIGHT, LETTERS,  # noqa: E402
                                    NEW_LETTER, NEW_TOPIC, NO_PEOPLE, NOT_SENT_END, OPEN_TOPIC, OTHER, OTHER_TOPIC, PROMPT,
                                    PUT_AWAY_END, QUESTION, SETTLED_TOPIC, SOMEONE_ELSE, TOPICS, WHAT_ASK, WHO_ASK)
 from kreator.ai import AI  # noqa: E402
@@ -129,14 +129,15 @@ class WholeLetterTest(unittest.TestCase):
     def test_after_no_the_recipient_stays(self):
         to_jurek = said("Dobrze.", "A", "B", letter=True, message=("Wysłać?", "Zapraszam Cię na obiad.", ["Jurek"],
                                                                     "Cześć Jurku,", "Obiad"))
-        kompan, client, mailbox = setup(DETAILS, SUMMED_UP, DETAILS, to_jurek, LETTER)
+        kompan, client, mailbox = setup(DETAILS, SUMMED_UP, DETAILS, SUMMED_UP, to_jurek, LETTER)
         session = to_mama(kompan)
         choose(session, "W niedzielę na obiad")
         choose(session, NO)
         after_no = told(client)
         self.assertIn("Adresat (Mama) i sprawa (Zaproszenie / propozycja spotkania) zostają", after_no)
         self.assertNotIn("od nowa, bez wcześniejszych założeń", after_no)
-        view = choose(session, "W sobotę na kawę")
+        choose(session, "W sobotę na kawę")
+        view = choose(session, YES)
         # The AI wrote to Jurek: refused, the letter stays Mama's
         self.assertIn("pole przekaz.dla: dokładnie Mama", told(client))
         self.assertTrue(view["tekst"].startswith("Do: Mama."))
@@ -146,21 +147,23 @@ class WholeLetterTest(unittest.TestCase):
     def test_more_people(self):
         to_both = said("Dobrze.", "A", "B", letter=True, message=("Wysłać?", "Zapraszam Was.", ["Mama", "Jurek"],
                                                                    "Cześć,", "Obiad"))
-        kompan, client, mailbox = setup(to_both)
+        kompan, client, mailbox = setup(SUMMED_UP, to_both)
         session = kompan.letters.start()
         choose(session, "Mama")
         view = choose(session, "Jurek")
         self.assertEqual(texts(view["opcje"]), ["Sąsiad", THATS_ALL])
         choose(session, THATS_ALL)
-        view = choose(session, QUESTION)
+        choose(session, QUESTION)
         self.assertIn("Do: Mama, Jurek.", told(client))
+        view = choose(session, YES)
         self.assertTrue(view["tekst"].startswith("Do: Mama, Jurek."))
         choose(session, SEND)
         self.assertEqual(sorted(m[0] for m in mailbox.mails), ["jurek@example.com", "mama@example.com"])
 
     def test_dont_send_and_nobody_end_the_letter(self):
-        kompan, client, mailbox = setup(LETTER)
+        kompan, client, mailbox = setup(SUMMED_UP, LETTER)
         session = to_mama(kompan)
+        choose(session, YES)
         view = choose(session, DONT_SEND)
         self.assertEqual((view["status"], view["tekst"]), (END, NOT_SENT_END))
         self.assertEqual(mailbox.mails, [])
@@ -171,9 +174,9 @@ class WholeLetterTest(unittest.TestCase):
         # The real AI (2026-12-21): the letter with an empty text and no answers -
         # they are never shown. Refused, it asked "Dopisujemy coś jeszcze?" again and again
         bare = dict(LETTER, wypowiedz="", opcje=[])
-        kompan, client, mailbox = setup(bare)
-        view = to_mama(kompan).view()
-        self.assertEqual(len(client.calls), 1)
+        kompan, client, mailbox = setup(SUMMED_UP, bare)
+        view = choose(to_mama(kompan), YES)
+        self.assertEqual(len(client.calls), 2)
         self.assertEqual(view["status"], PRZEKAZ)
         self.assertEqual(texts(view["opcje"]), [SEND, FIX, DONT_SEND])
         choose(kompan.letters.get(view["id"]), SEND)
@@ -196,11 +199,30 @@ class WholeLetterTest(unittest.TestCase):
         self.assertEqual(view["tekst"], DETAILS["wypowiedz"])  # the same question, no AI
         self.assertEqual(len(client.calls), 2)
 
+    def test_no_letter_before_the_summary_agreed(self):
+        # The real AI (2026-12-21) skipped the summary: the letter is refused with a correction
+        kompan, client, _ = setup(DETAILS, LETTER, SUMMED_UP, LETTER)
+        session = to_mama(kompan)
+        view = choose(session, "W niedzielę na obiad")
+        self.assertIn(NOT_SUMMED_UP, told(client))
+        self.assertEqual(texts(view["opcje"]), [YES, NO, FIX])
+        view = choose(session, YES)
+        self.assertEqual(view["status"], PRZEKAZ)
+        self.assertEqual(len(client.calls), 4)
+
+    def test_a_greeting_ends_with_a_comma_or_an_exclamation_mark(self):
+        bad = said("Dobrze.", "A", "B", letter=True, message=("Wysłać?", "Zapraszam Cię.", ["Mama"], "Cześć wam"))
+        good = said("Dobrze.", "A", "B", letter=True, message=("Wysłać?", "Zapraszam Cię.", ["Mama"], "Cześć!"))
+        kompan, client, _ = setup(SUMMED_UP, bad, good)
+        view = choose(to_mama(kompan), YES)
+        self.assertIn(GREETING_END, told(client))
+        self.assertTrue(view["tekst"].startswith("Do: Mama.\n\nCześć! Zapraszam"))
+
     def test_a_long_letter_in_parts(self):
         long = said("Dobrze.", "A", "B", letter=True,
                     message=("Wysłać?", " ".join(["Bardzo długie zdanie o tym, co u mnie słychać."] * 18), ["Mama"]))
-        kompan, _, _ = setup(long)
-        view = to_mama(kompan).view()
+        kompan, _, _ = setup(SUMMED_UP, long)
+        view = choose(to_mama(kompan), YES)
         self.assertEqual(texts(view["opcje"]), [NEXT])
 
     def test_no_people_no_letter(self):
@@ -240,12 +262,13 @@ class ContextTest(unittest.TestCase):
 
     def test_a_reply_goes_in_the_topic(self):
         reply = said("Dobrze.", "A", "B", letter=True, message=("Wysłać?", "Tak, przyjdę w niedzielę.", ["Mama"]))
-        kompan, client, mailbox = setup(reply)
+        kompan, client, mailbox = setup(SUMMED_UP, reply)
         message = kompan.correspondence.receive(mail(message_id="<obiad@example.com>"))
         session = kompan.letters.start({"message": message["id"]})
         self.assertEqual(session.view()["tekst"], f"Do: Mama.\n\n{IS_IT_RIGHT}")
-        view = choose(session, YES)  # a reply: no stage "what about"
+        choose(session, YES)  # a reply: no stage "what about"
         self.assertIn("Ta osoba chce odpowiedzieć na wiadomość. Pisze Mama, temat: Obiad.", told(client))
+        view = choose(session, YES)  # the summary
         choose(session, SEND)
         self.assertEqual(mailbox.headers[0]["In-Reply-To"], "<obiad@example.com>")
         self.assertEqual(kompan.correspondence.get(message["id"])["stan"], "zamknieta")
@@ -279,10 +302,20 @@ class TopicsTest(unittest.TestCase):
             self.assertIn(LETTER_OTHER, told(client))
             self.assertEqual(view["status"], PYTANIE)
 
+    def test_other_proposals_list_what_was_rejected(self):
+        other = said("A może inaczej?", "W sobotę na kawę", "Spacer w parku", letter=True, title="Zaproszenie")
+        kompan, client, _ = setup(DETAILS, other, other)
+        session = to_mama(kompan)
+        choose(session, INNE_PROPOZYCJE)
+        self.assertIn("«W niedzielę na obiad» | «W sobotę na kawę»", told(client))
+        choose(session, INNE_PROPOZYCJE)
+        # All the rejected ones of this letter, each once
+        self.assertIn("«W niedzielę na obiad» | «W sobotę na kawę» | «Spacer w parku».", told(client))
+
 
 class PutAwayTest(unittest.TestCase):
     def test_put_away_and_go_on_where_it_stopped(self):
-        kompan, client, mailbox = setup(DETAILS, LETTER)
+        kompan, client, mailbox = setup(DETAILS, SUMMED_UP, LETTER)
         session = to_mama(kompan)
         choose(session, ZMIEN_TEMAT)
         view = choose(session, LETTER_LATER)
@@ -296,6 +329,7 @@ class PutAwayTest(unittest.TestCase):
         self.assertEqual((view["id"], view["status"], view["tekst"]), (session.id, PYTANIE, DETAILS["wypowiedz"]))
         self.assertEqual(len(client.calls), 1)
         session.answer(1)
+        session.answer(1)  # Tak under the summary
         session.answer(1)  # Wyślij
         self.assertEqual(len(mailbox.mails), 1)
         self.assertEqual(kompan.letters.start().view()["tekst"], WHO_ASK)  # nothing waits any more
@@ -310,8 +344,9 @@ class PutAwayTest(unittest.TestCase):
         self.assertEqual(kompan.letters.draft_id(), session.id)  # still waits
 
     def test_leaving_after_sending_leaves_nothing_put_away(self):
-        kompan, client, mailbox = setup(LETTER)
+        kompan, client, mailbox = setup(SUMMED_UP, LETTER)
         session = to_mama(kompan)
+        choose(session, YES)
         view = choose(session, SEND)
         self.assertEqual(view["tekst"], "Wiadomość wysłana do: Mama.")
         session.leave()  # ZAKOŃCZ instead of Dalej
