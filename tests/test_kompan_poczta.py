@@ -97,6 +97,65 @@ class ReadingTest(unittest.TestCase):
         only_html = f"From: Jan <j@x.pl>\nSubject: x\nContent-Type: text/html; charset=utf-8\n\n{html}"
         self.assertEqual(parse(only_html.encode("utf-8"))["tresc"], "Fajny wiersz.")
 
+    def test_answer_under_a_header_without_a_quote(self):
+        # Onet (ablelab-plany#154): the answer under "W dniu ... napisał:", no quote at all;
+        # it was cut as a quote and the mail came empty
+        kompan, _, _ = setup()
+        header = "W dniu 2026-12-20 18:05:12 użytkownik Kompan  napisał:"
+
+        def html_only(html, message_id):
+            return (f"From: Jurek <jurek@example.com>\nTo: kompan@gmail.com\nSubject: Re: Piątek\n"
+                    f"Message-ID: <{message_id}@example.com>\nX-Mailer: onet.poczta\n"
+                    f"Content-Type: text/html; charset=utf-8\n\n{html}").encode("utf-8")
+
+        found = kompan.correspondence.receive(html_only(
+            f"<div><br></div><div>{header}<br></div><div>Bardzo chętnie, do zobaczenia w piątek.</div>", "onet"))
+        self.assertEqual((found["tresc"], found["historia"]), ("Bardzo chętnie, do zobaczenia w piątek.", []))
+        found = kompan.correspondence.receive(mail(sender="jurek@example.com", name="Jurek",
+                                                   body=f"{header}\nW piątek pasuje.\n"))
+        self.assertEqual((found["tresc"], found["historia"]), ("W piątek pasuje.", []))
+        # A quote marked as one, the answer below it: as before
+        found = kompan.correspondence.receive(html_only(
+            f"<div>{header}</div><blockquote>Wpadniesz w piątek na kawę?</blockquote><div>Wpadnę.</div>", "q"))
+        self.assertEqual((found["tresc"], [h["tresc"] for h in found["historia"]]),
+                         ("Wpadnę.", ["Wpadniesz w piątek na kawę?"]))
+        # Under the header only the user's own letter, not marked: a quote, nothing new
+        jurek = kompan.people.find("Jurek")
+        kompan.correspondence.sent(jurek, "Kino", "Idziemy w sobotę do kina na ten nowy film?", "<k@x>", "Kino")
+        with self.assertLogs("kompan.poczta", "WARNING") as logs:
+            found = kompan.correspondence.receive(html_only(
+                f"<div>{header}</div><div>Cześć Jurku,</div><div>Idziemy w sobotę do kina na ten nowy film?</div>",
+                "kino"))
+        self.assertEqual(found["tresc"], "")
+        self.assertIn("reason=known_quote", logs.output[0])
+
+    def test_a_short_earlier_message_is_not_a_quote_of_every_answer(self):
+        # A short mail or letter ("Tak") is in almost every answer: the answer must not go
+        kompan, _, _ = setup()
+        header = "W dniu 2026-12-20 18:05:12 użytkownik Kompan  napisał:"
+
+        def html_only(html, message_id):
+            return (f"From: Jurek <jurek@example.com>\nTo: kompan@gmail.com\nSubject: Re: Piątek\n"
+                    f"Message-ID: <{message_id}@example.com>\nX-Mailer: onet.poczta\n"
+                    f"Content-Type: text/html; charset=utf-8\n\n{html}").encode("utf-8")
+
+        kompan.correspondence.receive(mail(sender="jurek@example.com", name="Jurek", body="Tak\n"))
+        kompan.correspondence.sent(kompan.people.find("Jurek"), "Piątek", "Tak", "<t@x>", "Piątek")
+        kompan.correspondence.sent(kompan.people.find("Mama"), "Kawa", "Wpadnę do Ciebie w piątek po południu na kawę.",
+                                   "<m@x>", "Kawa")
+        found = kompan.correspondence.receive(html_only(
+            f"<div>{header}</div><div>Tak, do zobaczenia w piątek.</div>", "short"))
+        self.assertEqual((found["tresc"], found["historia"]), ("Tak, do zobaczenia w piątek.", []))
+        # A letter to someone else is not a quote in Jurek's answer
+        found = kompan.correspondence.receive(html_only(
+            f"<div>{header}</div><div>Wpadnę do Ciebie w piątek po południu na kawę.</div>", "other"))
+        self.assertEqual(found["tresc"], "Wpadnę do Ciebie w piątek po południu na kawę.")
+        # The user's short letter alone under the header (after a greeting): a quote
+        with self.assertLogs("kompan.poczta", "WARNING"):
+            found = kompan.correspondence.receive(html_only(f"<div>{header}</div><div>Cześć,</div><div>Tak</div>",
+                                                            "quote"))
+        self.assertEqual(found["tresc"], "")
+
     def test_gmail_quote_without_w_dniu(self):
         # Gmail's own formats: a weekday first, "napisał:" at the end or on the next line
         self.assertEqual(strip_quotes("Dobrze.\n\nczw., 26 lis 2026, 23:37 użytkownik Kompan <k@gmail.com>\n"

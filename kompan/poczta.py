@@ -230,6 +230,28 @@ def strip_quotes(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+def unmarked_below(text: str) -> str:
+    """The text under the first quote header ("W dniu ... napisał:") when
+    nothing was written above it and nothing under it is marked as a quote
+    (">", blockquote): maybe the answer itself, written under the header with
+    no quote at all (Onet, ablelab-plany#154). "" - not such a mail."""
+    lines = _lines(text)
+    start = next((i for i in range(len(lines)) if _quote_header(lines, i)), None)
+    if start is None or strip_quotes("\n".join(lines[:start])):
+        return ""
+    rest = lines[start + _quote_header(lines, start):]
+    if next((l.strip() for l in rest if l.strip()), "").startswith(">"):
+        return ""
+    return "\n".join(rest)
+
+
+def _sent_to(letter: dict, address: str) -> bool:
+    """The user's letter went to this address (also as one of many)."""
+    address = (address or "").lower()
+    return bool(address) and address in [(letter.get("email") or "").lower()] + [
+        (other.get("email") or "").lower() for other in letter.get("inni") or [] if isinstance(other, dict)]
+
+
 def _quote_time(text: str) -> str | None:
     """ "czw., 26 lis 2026 o 23:37" / "Thu, Nov 26, 2026 at 11:37 PM" / "26.11.2026 23:37"
     -> "2026-11-26T23:37" (the sender's own time, no zone); "2026-11-26" without
@@ -516,6 +538,7 @@ def parse(raw: bytes) -> dict:
     else:  # nothing above the quote: the answer may be below it
         text = strip_quotes(html_text(html or "")) or strip_quotes(html_text(html or "", quotes=True))
     history = quote_history(body if body is not None else html_text(html or "", quotes=True))
+    below = "" if text else unmarked_below(body if body is not None else html_text(html or "", quotes=True))
     raw_chars = len((body if body is not None else html_text(html or "", quotes=True)).strip())
     references = " ".join(str(mail.get(h, "")) for h in ("In-Reply-To", "References"))
     # Who else got it (To, Cc) - without the sender; Kompan's own address goes in receive()
@@ -535,6 +558,7 @@ def parse(raw: bytes) -> dict:
             "historia": history,
             "automat": automatic(mail) or no_reply(address), "bez_odpowiedzi": no_reply(address),
             "zwrot": bounce(mail, address, re.findall(r"<[^>]+>", references)),
+            "below": below,  # decided in receive(): the answer or a quote with nothing else
             "raw_chars": raw_chars}  # only for the technical log, not stored
 
 
@@ -704,6 +728,11 @@ class Correspondence:
             if mail["message_id"] and any(m.get("message_id") == mail["message_id"] for m in self._all()):
                 logger.debug("mail already here")
                 return None  # already here
+            quoted = self._known_quote(mail["below"], mail["adres"])
+            if mail["below"] and not quoted:
+                # Text under "W dniu ... napisał:" that is neither marked as a quote nor
+                # anything already here: the answer itself (better too much than an empty mail)
+                mail["tresc"], mail["historia"] = strip_quotes(mail["below"]), quote_history(mail["below"])
             parent = self._topic_of(mail)
             original = self._sent_one(mail["zwrot"]["message_id"]) if mail["zwrot"] else None
             message = {"id": f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}-{token_hex(2)}", "kierunek": FROM,
@@ -748,12 +777,33 @@ class Correspondence:
                     bool(mail["zwrot"]), "joined" if parent else "new")
         if mail["raw_chars"] and not message["tresc"].strip():
             # A week of "empty" messages went unnoticed once (the answer below the quote)
-            logger.warning("mail text empty after strip_quotes id=%s raw_chars=%s", message["id"], mail["raw_chars"])
+            logger.warning("mail text empty after strip_quotes id=%s raw_chars=%s reason=%s", message["id"],
+                           mail["raw_chars"], "known_quote" if quoted else "nothing_but_quotes")
         if mail["zwrot"]:
             self.log.write("zwrot", id=message["id"], wiadomosc=original["id"] if original else "",
                            message_id=mail["zwrot"]["message_id"], status=mail["zwrot"]["status"],
                            opoznienie=mail["zwrot"]["opoznienie"])
         return message
+
+    def _known_quote(self, text: str, address: str) -> bool:
+        """The text (from under a quote header) is the user's own letter to this
+        sender: a quote, not an answer. A long letter - its first characters in
+        the text; a short one ("Tak") - the whole text, maybe after a greeting,
+        so a short letter is not found in every answer."""
+        lines = [" ".join(line.split()).lower() for line in strip_quotes(text).splitlines() if line.strip()]
+        found = " ".join(lines)
+        without_greeting = " ".join(lines[1:]) if lines and lines[0].endswith((",", "!")) else found
+        if not found:
+            return False
+        for letter in self._all():
+            if letter["kierunek"] != TO or not _sent_to(letter, address):
+                continue
+            words = " ".join((letter.get("tresc") or "").split()).lower()
+            if len(words) >= HISTORY_SAME_START and words[:HISTORY_SAME_START] in found:
+                return True
+            if words and words in (found, without_greeting):
+                return True
+        return False
 
     def _sent_one(self, message_id: str) -> dict | None:
         """The user's sent message with this Message-ID."""
