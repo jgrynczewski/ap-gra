@@ -245,8 +245,11 @@ def unmarked_below(text: str) -> str:
     return "\n".join(rest)
 
 
-def _start_of(text: str) -> str:
-    return " ".join(text.split())[:HISTORY_SAME_START].lower()
+def _sent_to(letter: dict, address: str) -> bool:
+    """The user's letter went to this address (also as one of many)."""
+    address = (address or "").lower()
+    return bool(address) and address in [(letter.get("email") or "").lower()] + [
+        (other.get("email") or "").lower() for other in letter.get("inni") or [] if isinstance(other, dict)]
 
 
 def _quote_time(text: str) -> str | None:
@@ -725,7 +728,7 @@ class Correspondence:
             if mail["message_id"] and any(m.get("message_id") == mail["message_id"] for m in self._all()):
                 logger.debug("mail already here")
                 return None  # already here
-            quoted = self._known_quote(mail["below"])
+            quoted = self._known_quote(mail["below"], mail["adres"])
             if mail["below"] and not quoted:
                 # Text under "W dniu ... napisał:" that is neither marked as a quote nor
                 # anything already here: the answer itself (better too much than an empty mail)
@@ -782,12 +785,25 @@ class Correspondence:
                            opoznienie=mail["zwrot"]["opoznienie"])
         return message
 
-    def _known_quote(self, text: str) -> bool:
-        """The text (from under a quote header) is a message already here: the
-        user's letter or someone's mail - a quote, not an answer."""
-        found = " ".join(strip_quotes(text).split()).lower()
-        return bool(found) and any(start and start in found
-                                   for start in (_start_of(m.get("tresc") or "") for m in self._all()))
+    def _known_quote(self, text: str, address: str) -> bool:
+        """The text (from under a quote header) is the user's own letter to this
+        sender: a quote, not an answer. A long letter - its first characters in
+        the text; a short one ("Tak") - the whole text, maybe after a greeting,
+        so a short letter is not found in every answer."""
+        lines = [" ".join(line.split()).lower() for line in strip_quotes(text).splitlines() if line.strip()]
+        found = " ".join(lines)
+        without_greeting = " ".join(lines[1:]) if lines and lines[0].endswith((",", "!")) else found
+        if not found:
+            return False
+        for letter in self._all():
+            if letter["kierunek"] != TO or not _sent_to(letter, address):
+                continue
+            words = " ".join((letter.get("tresc") or "").split()).lower()
+            if len(words) >= HISTORY_SAME_START and words[:HISTORY_SAME_START] in found:
+                return True
+            if words and words in (found, without_greeting):
+                return True
+        return False
 
     def _sent_one(self, message_id: str) -> dict | None:
         """The user's sent message with this Message-ID."""
