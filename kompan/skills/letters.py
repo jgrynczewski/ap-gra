@@ -333,15 +333,9 @@ class LetterSession(Conversation):
         return any(step["ai"].get("podsumowanie") and agreed in (step["wybor"] or "") for step in self.steps)
 
     def _finished(self) -> bool:
-        """After the summary the user chose "To wszystko, pokaż list" (or the like)."""
-        agreed = SUMMARY_ANSWERS[YES]
-        summed_up = False
-        for step in self.steps:
-            chosen = step["wybor"] or ""
-            if summed_up and SHOW_LETTER.search(chosen):
-                return True
-            summed_up = summed_up or bool(step["ai"].get("podsumowanie") and agreed in chosen)
-        return False
+        """The user chose "To wszystko, pokaż list" (or the like) in this letter, also
+        before the summary: asked once, not again after Tak (real AI, 2026-12-22)."""
+        return any(SHOW_LETTER.search(step["wybor"] or "") for step in self.steps)
 
     def _rejected(self) -> list[str]:
         """The answers rejected with Inne propozycje in this letter, the last ones too."""

@@ -229,6 +229,17 @@ class WholeLetterTest(unittest.TestCase):
         self.assertEqual(view["status"], PRZEKAZ)
         self.assertEqual(len(client.calls), 4)
 
+    def test_that_is_all_before_the_summary_is_not_asked_again(self):
+        # The real AI (2026-12-22): "Dopisujemy coś jeszcze?" first, the summary forced
+        # after "To wszystko, pokaż list" - after Tak the letter, no second question
+        kompan, client, _ = setup(MORE, LETTER, SUMMED_UP, LETTER)
+        session = to_mama(kompan)
+        view = choose(session, SHOW)
+        self.assertIn(NOT_SUMMED_UP, told(client))
+        view = choose(session, YES)
+        self.assertEqual(view["status"], PRZEKAZ)
+        self.assertEqual(len(client.calls), 4)
+
     def test_a_greeting_ends_with_a_comma_or_an_exclamation_mark(self):
         bad = said("Dobrze.", "A", "B", letter=True, message=("Wysłać?", "Zapraszam Cię.", ["Mama"], "Cześć wam"))
         good = said("Dobrze.", "A", "B", letter=True, message=("Wysłać?", "Zapraszam Cię.", ["Mama"], "Cześć!"))
