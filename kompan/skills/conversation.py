@@ -11,6 +11,8 @@ from .settings import SkillSettings
 class ConversationSkill:
     name = CONVERSATION
     description = "Rozmowa z Kompanem o czymkolwiek."
+    offer = ""  # the conversation is not proposed from another skill (yet)
+    offer_hint = ""
 
     def __init__(self, kompan, settings: SkillSettings):
         self.kompan = kompan  # kompan/rozmowa.py: Kompan
@@ -20,7 +22,13 @@ class ConversationSkill:
         """context: {"opening": "..."} - what the conversation starts with."""
         return self.kompan.new(opening=(context or {}).get("opening", ""))
 
+    def available(self) -> bool:
+        return True
+
+    def offer_problems(self, offer: dict) -> list[str]:
+        return []
+
     def result(self, session: Session) -> Work | None:
-        # A conversation has no single work: letters and poems inside it are
-        # still sent and saved by the conversation itself
+        # A conversation has no single work: letters go to Listy, poems inside
+        # it are still saved (and sent) by the conversation itself
         return None

@@ -35,12 +35,22 @@ class Session(Protocol):
 @runtime_checkable
 class Skill(Protocol):
     name: str  # also the part of the settings' names: AP_KOMPAN_<NAME>_MODEL
-    description: str  # one sentence; later for the AI, to propose another skill
+    description: str  # one sentence, for the AI of the conversation, to propose this skill
+    offer: str  # the answer the conversation adds to propose it ("Napisz o tym list"); "" - never
+    offer_hint: str  # what the AI needs to fill the proposal (Listy: the topics); short
     settings: SkillSettings
+
+    def available(self) -> bool:
+        """It can work now (e.g. Listy: someone to write to); only then proposed."""
+
+    def offer_problems(self, offer: dict) -> list[str]:
+        """What breaks the skill's rules in the conversation's proposal (field
+        "skill": name, people, topic, sentences); [] - fine."""
 
     def start(self, context: dict | None = None) -> Session:
         """context - what another skill passes on (who to, what about, a few
-        sentences); None - started from its own button."""
+        sentences, "back_to": the conversation to go back to at the end); None -
+        started from its own button."""
 
     def result(self, session: Session) -> Work | None:
         """The work of the session; None - nothing (yet)."""

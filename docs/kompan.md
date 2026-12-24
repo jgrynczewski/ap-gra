@@ -113,6 +113,8 @@ Użytkownikowi Kompan nigdy nie mówi „zadanie”.
 
 ### Wiadomości
 
+Od 2026-12-24 (ablelab-plany#145) listy pisze umiejętność Listy (niżej, „Listy” i „Przejścia między umiejętnościami”); rozmowa wysyła sama już tylko zapisany wiersz. Niżej historia ustaleń; ekrany potwierdzenia i wysyłki są wspólne.
+
 1. „Wygląda na to, że … Przekazać to komuś?” Przyciski: osoby z listy, od najlepiej pasujących, i **Nikomu**
 2. „Komuś jeszcze?” Przyciski: pozostałe osoby i **To wszystko**
 3. „Przekażę: …” Przyciski: **Wyślij**, **Popraw**, **Nie wysyłaj**
@@ -208,10 +210,19 @@ Umiejętność `listy` (`kompan/skills/letters.py`, prompt `kompan/prompty/listy
 - **Przebieg:** Do kogo (osoby z listy, stronami; po wyborze „Komuś jeszcze?” i „To wszystko”) → Jaka sprawa (stała lista w kolejności właściciela z 2026-12-21: Nowy temat, Pytanie, Podziękowanie, Prośba, Zaproszenie / propozycja spotkania, Życzenia / pozdrowienia, Coś innego; wszystkie na jednym ekranie - AP ma dziś miejsce na 4 odpowiedzi, powiększa je ablelab-plany#146). Przy skanowaniu pierwszy przycisk jest wybierany najczęściej, dlatego jest nim „Nowy temat”: AI dopytuje, o czym dokładnie ma być list, i nie rezygnuje po nietrafionych propozycjach - pisanie kończy tylko użytkownik → AI dopytuje o szczegóły → podsumowanie Tak / Nie / Popraw → list po kawałku („Dopisujemy coś jeszcze?”, „To wszystko, pokaż list”) → potwierdzenie (dłuższy list w kilku częściach, do 900 znaków) → Wyślij → wynik wysyłki → koniec. Do pierwszego pytania AI nie ma żadnego wywołania AI
 - **Adresata i sprawy AI nie zmienia.** AI dostaje je na początku jako pewne; odpowiedź z innym „dla” jest odrzucana i poprawiana; list zawsze idzie do wybranych osób (potwierdzenie bez wyboru odbiorców). Po „Nie” AI słyszy, że adresat i sprawa zostają, a zmienia się tylko treść
 - **Start z kontekstem** (dla #145, `kompan.letters.start(kontekst)`): `people` (imiona z listy), `topic` (jedna ze spraw), `sentences` (2-3 zdania z rozmowy, do 600 znaków), `message` (id wiadomości, na którą to odpowiedź albo w której temacie piszemy dalej). Co podane, program pokazuje do potwierdzenia jednym przyciskiem: „Do: Jurek. Zgadza się?” (Tak / Ktoś inny), „Sprawa: Pytanie. Zgadza się?” (Tak / Inna sprawa); przy odpowiedzi do kilku osób „Komu odpowiedzieć?” (Tylko / Wszyscy / Ktoś inny). Odpowiedź nie ma etapu sprawy; idzie w tym samym temacie, z resztą jak przy odpowiadaniu w rozmowie (powitanie, pytania bez odpowiedzi)
-- **Odłożenie:** „Zmień temat” → „Inny temat w liście” / „Odłóż list” / „Piszemy dalej”, jak w rozmowie. Odłożony list (także po ZAKOŃCZ w trakcie) czeka w `dane-kompan/listy/odlozony.json`; następne „Napisz list” pyta najpierw „Czeka odłożony list do: ... Piszemy go dalej?” (Piszemy dalej / Nowy list) i wraca dokładnie do miejsca, w którym stanął, bez pytania AI. „Nowy list” go nie usuwa. Propozycję powrotu w Rozmowie doda #145
+- **Odłożenie:** „Zmień temat” → „Inny temat w liście” / „Odłóż list” / „Piszemy dalej”, jak w rozmowie. Odłożony list (także po ZAKOŃCZ w trakcie) czeka w `dane-kompan/listy/odlozony.json`; następne „Napisz list” pyta najpierw „Czeka odłożony list do: ... Piszemy go dalej?” (Piszemy dalej / Nowy list) i wraca dokładnie do miejsca, w którym stanął, bez pytania AI. „Nowy list” go nie usuwa
 - **AI i koszty:** wiedza o użytkowniku z podstawy (notatki, streszczenie, osoby, ostatnio wysłane), bez stanu poczty i bez zapisywania notatek. Własne AI z kosztami pod `listy`; ustawienia `AP_KOMPAN_LISTY_MODEL`, `_WYSILEK`, `_LIMIT_USD`, domyślnie model i wysiłek rozmowy i tylko wspólny limit. Listy nie trafiają do streszczenia rozmów
 - **API:** `POST /v1/kompan/rozmowy` z `{"umiejetnosc": "listy"}`; dalej te same `/rozmowy/{id}/...` i ten sam format odpowiedzi. Etapy programu mają status `przekaz` (bez stałych przycisków i bez WRÓĆ), koniec listu - status `koniec` (AP wraca do ekranu wejścia, jak po WIADOMOŚCIACH). Sesje w `dane-kompan/listy/<id>/` (stan i log jak przy rozmowie)
-- Stare pisanie listów w rozmowie zostaje do #145. Testy: `tests/test_listy.py`
+- Testy: `tests/test_listy.py`
+
+### Przejścia między umiejętnościami (2026-12-24, ablelab-plany#145, część D)
+
+Jedna droga pisania listów: **Rozmowa nie pisze listów sama**, robią to Listy. Stare pisanie listów w rozmowie (podsumowanie, list po kawałku, „Odłóż list” z powrotem w następnej rozmowie, `odlozony_list.json`, pole `przekaz` w zwykłej rozmowie) usunięte w tej samej aktualizacji. Wyjątek do czasu modułu Wiersze (decyzja właściciela 2026-12-24): **Wyślij komuś przy zapisanym wierszu** zostaje w rozmowie, ze starym polem `przekaz` (tylko w tej rozmowie AI dostaje to pole w schemacie).
+- **Rozmowa → Listy:** AI może zaproponować przejście w polu `skill` (`name`, `people`, `topic`, `sentences`). Kod dokłada odpowiedź z umiejętności („Napisz o tym list”, po wyszukiwaniu, przed „Ktoś z mojej listy”) i sprawdza propozycję: umiejętność dostępna teraz, osoby z listy, sprawa z listy Listów, 2-3 zdania do 600 znaków, miejsce na przyciski. Rozmowa zna tylko listę umiejętności z opisem (w „Stan (pewne)”: nazwa, opis, tekst odpowiedzi, sprawy), nie ich szczegóły. Listy są proponowane tylko, gdy jest do kogo pisać
+- **Mechanizm ogólny:** umiejętność ma `offer` (tekst odpowiedzi), `offer_hint`, `available()` i `offer_problems()`; kolejne (wiersze, gry) dochodzą tak samo. Po wyborze sesja umiejętności startuje z kontekstem i `back_to` (id rozmowy); rozmowa pamięta ją w `skill_session`. Rozmowa podaje AP sesję umiejętności, dopóki ta trwa (`Conversation.active()`, także WRÓĆ DO ROZMOWY i po restarcie)
+- **Powrót:** po wysłaniu (po „Dalej” pod wynikiem), po „Nie wysyłaj”, „Nikomu” albo „Odłóż list” AP dostaje widok rozmowy w tym samym miejscu (ten sam ekran, bez już użytej odpowiedzi „Napisz o tym list”); AI słyszy przy następnym wyborze „(Wiadomość wysłana do: …)”, „(List nie został wysłany.)” albo „(List odłożony na później: …)”. ZAKOŃCZ w liście odkłada go; WRÓĆ DO ROZMOWY otwiera ten list, a „Napisz list” → „Piszemy dalej” kończy go już w Listach (rozmowa słyszy, że list odłożono)
+- **Poczta → Listy:** ODPOWIEDZ i NAPISZ DALEJ w WIADOMOŚCIACH oraz przy wiadomości czytanej w rozmowie otwierają Listy z wiadomością (`message`): „Do: Mama. Zgadza się?”, bez etapu sprawy, odpowiedź w tym samym temacie. POPROŚ KOGOŚ O PRZEKAZANIE (zwrot) otwiera Listy z `forward`: adresat do wyboru, bez etapu sprawy, AI dostaje treść zwróconego listu; zwrot jest wtedy zamknięty. Z WIADOMOŚCI list kończy się ekranem wejścia (`koniec`), z rozmowy - powrotem do niej. Czytanie wiadomości bez zmian
+- Testy: `tests/test_listy.py` (`FromConversationTest`, API), odpowiedzi przez Listy w `tests/test_kompan_poczta.py`; ekrany potwierdzenia i wysyłki w rozmowie - przy wysyłaniu wiersza (`tests/test_kompan.py`, `MessagesTest`)
 
 ### Testy bez psucia danych (2026-11-15)
 
@@ -247,7 +258,7 @@ dane-kompan/
   notatki_startowe.txt  dane startowe, wpisane ręcznie
   rozmowy/<id>/         log.jsonl (pełna historia), stan.json
   streszczenie.json     skrót wcześniejszych rozmów
-  odlozony_list.json    list odłożony przez „Odłóż list”; usuwany, gdy nowa rozmowa go zaproponuje
+  odlozony_list.json    (do 2026-12-24, ablelab-plany#145) list odłożony w rozmowie; już nieużywany
   koszty.jsonl          koszt każdej odpowiedzi AI, liczony z tokenów
   liczniki.jsonl        dzienne sumy tokenów i $ oraz liczby jakości w polu quality (tools/liczniki.py, format liczników pętli; kreator: dane/liczniki.jsonl, bez quality)
   nagrania/             nagrania narratora

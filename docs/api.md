@@ -137,7 +137,7 @@ Osobna usługa z tego samego obrazu ([`kompan.md`](kompan.md)), z własnym klucz
 | `GET /v1/kompan/health` | - | `{"ok", "ai", "nagrania", "test", "interface", "ostatnia", "notatki", "poczta", "osoby", "osoby_blad", "wiadomosci_czekaja", "poczta_nowe", "poczta_czeka", "poczta_jest", "poczta_ogloszenie", "poczta_przycisk", "mail_checked", "mail_error", "ai_ok", "ai_error"}` - `ostatnia`: `{"id", "tytul", "etykieta", "audio"}` albo `null` przy pierwszym wejściu; `notatki`: liczba wpisów; `poczta`: konto Gmail ustawione; `osoby`: imiona, do których można wysyłać; `osoby_blad`: błąd w `osoby.json` albo `""`; `wiadomosci_czekaja`: niewysłane; dla alarmu (`tools/stan.py`), czasy ISO UTC od startu usługi: `mail_checked` - ostatnie udane sprawdzenie skrzynki, `mail_error` - `{"since", "at", "kind"}` błędy od tamtej pory (`kind`: nazwa błędu, bez treści) albo `null`, `ai_ok` - ostatnia odpowiedź AI, `ai_error` - `{"at", "kind"}` (`offline`, `no_credit` albo nazwa błędu) |
 | `POST /v1/kompan/rozmowy` | - | stan nowej rozmowy (zwykle `mysli`) |
 | `GET /v1/kompan/rozmowy/<id>` | - | stan rozmowy |
-| `POST /v1/kompan/rozmowy/<id>/odpowiedz` | `{"opcja": 2}` | stan (zwykle `mysli`) |
+| `POST /v1/kompan/rozmowy/<id>/odpowiedz` | `{"opcja": 2}` | stan (zwykle `mysli`). Po „Napisz o tym list” (ablelab-plany#145) - widok listu z innym `id` (AP rozmawia dalej z nim), a gdy list się skończy - znowu widok rozmowy; tak samo `GET`, `wroc`, `powrot`, `wyjscie` z `id` rozmowy, dopóki list trwa |
 | `POST /v1/kompan/rozmowy/<id>/wroc` | - | poprzednie pytanie, bez pytania AI |
 | `POST /v1/kompan/rozmowy/<id>/powrot` | - | WRÓĆ DO ROZMOWY: stan; po błędzie, limicie albo restarcie pyta AI ponownie |
 | `POST /v1/kompan/rozmowy/<id>/wyjscie` | - | ZAKOŃCZ: zapis w logu, rozmowa zostaje bez zmian |
@@ -147,7 +147,7 @@ Osobna usługa z tego samego obrazu ([`kompan.md`](kompan.md)), z własnym klucz
 | `GET /v1/kompan/wiersze/<id>` | - | cały wiersz: `{"id", "tytul", "tekst", "utworzono", "zmieniono", "wersje", "rozmowa", "opublikowany"}`; nieznany → 404 |
 | `GET /v1/kompan/wiersze/<id>/studio` | - | wiersz gotowy do publikacji w AbleLab Studio (ablelab-plany#61): `{"source", "title", "text", "audio"}` - `text` z jedną pustą linią między zwrotkami, `audio` - lektor (tytuł, potem wiersz, głos Kompana) jako mp3 w base64, `null` bez Pipera; nagranie trzymane w `dane-kompan/nagrania/`. Niczego nie wysyła - do Wicero wysyła AP; nieznany → 404 |
 | `POST /v1/kompan/poczta/start` | `{"tryb": "nowe" \| "lista"}` | WIADOMOŚCI: czekające po kolei albo lista osób. Widok jak rozmowy, `status` `poczta` (same `opcje`, `stale` puste); `koniec` - powrót na ekran wejścia (`tekst` do powiedzenia albo `""`) |
-| `POST /v1/kompan/poczta/odpowiedz` | `{"opcja": n}` | Wybór w WIADOMOŚCIACH; po ODPOWIEDZ / ODPISZ Z KOMPANEM - widok nowej rozmowy (odpowiedź do autora); skrzynka zamknięta → 409 |
+| `POST /v1/kompan/poczta/odpowiedz` | `{"opcja": n}` | Wybór w WIADOMOŚCIACH; po ODPOWIEDZ / NAPISZ DALEJ / POPROŚ KOGOŚ O PRZEKAZANIE - widok nowego listu (umiejętność Listy, ablelab-plany#145); skrzynka zamknięta → 409 |
 | `POST /v1/kompan/poczta/wroc` | - | WRÓĆ w WIADOMOŚCIACH: poziom wyżej |
 | `POST /v1/kompan/poczta/pozniej` | - | PÓŹNIEJ na ogłoszeniu przy wejściu: nowe przestają być nowe |
 | `POST /v1/kompan/powiadomienia` | `{"startup": bool}` | Dla `Notifier` w AP (poza Kompanem): `{"say": [teksty]}`, jak `v1/notifications` w Wicero |

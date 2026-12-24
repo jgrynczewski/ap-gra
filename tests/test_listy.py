@@ -19,6 +19,9 @@ from kompan.koszty import CONVERSATION, Costs  # noqa: E402
 from kompan.rozmowa import (DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, LETTER_GO_ON, LETTER_LATER,  # noqa: E402
                             LETTER_OTHER, LIMIT, NEXT, NO, NOBODY, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES,
                             ZMIEN_TEMAT, Kompan)
+from kompan.rozmowa import PROMPT as CONVERSATION_PROMPT  # noqa: E402
+from kompan.skills.letters import (DESCRIPTION, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, LetterSession)  # noqa: E402
+from kompan.skrzynka import WRITE  # noqa: E402
 from kompan.skills.letters import (DRAFT_ASK, END, GREETING_END, INVITATION, NOT_FINISHED, NOT_SUMMED_UP, IS_IT_RIGHT, LETTERS,  # noqa: E402
                                    NEW_LETTER, NEW_TOPIC, NO_PEOPLE, NOT_SENT_END, OPEN_TOPIC, OTHER, OTHER_TOPIC, PROMPT,
                                    PUT_AWAY_END, QUESTION, SETTLED_TOPIC, SOMEONE_ELSE, TOPICS, WHAT_ASK, WHO_ASK)
@@ -439,6 +442,175 @@ class LimitsTest(unittest.TestCase):
         self.assertEqual([e["skill"] for e in kompan.costs.log.entries()], [LETTERS])
 
 
+# The conversation proposes a letter (field "skill"): Mama, a question, 2-3 sentences
+CHAT = said("Ola pytała o sobotni mecz. Napiszemy do niej?", "Opowiedz o meczu", "Nie teraz",
+            title="Mecz w sobotę", skill=(LETTERS, ["Mama"], QUESTION, "Mama pytała, czy przyjdę w sobotę na mecz."))
+AFTER = said("To co teraz?", "Pogadajmy o filmie", "Nic", title="Co teraz")
+
+
+def conversation_letter(*after):
+    """A conversation whose AI proposes "Napisz o tym list"; the letter's AI answers and more."""
+    kompan, client, mailbox = setup(CHAT, *after)
+    return kompan, client, mailbox, kompan.new()
+
+
+class FromConversationTest(unittest.TestCase):
+    """Rozmowa -> Listy -> back to the same place (ablelab-plany #145)."""
+
+    def test_the_proposal_is_one_more_answer(self):
+        kompan, client, _, conversation = conversation_letter()
+        view = conversation.view()
+        self.assertEqual(texts(view["opcje"]), ["Opowiedz o meczu", "Nie teraz", OFFER])
+        self.assertIn(f"- listy: {DESCRIPTION} Odpowiedź do wyboru: „{OFFER}”.", client.calls[0]["system"][1]["text"])
+        self.assertIn("skill", client.calls[0]["output_config"]["format"]["schema"]["properties"])
+
+    def test_the_letter_starts_with_the_context_and_goes_back_after_sending(self):
+        kompan, client, mailbox, conversation = conversation_letter(SUMMED_UP, MORE, LETTER, AFTER)
+        session = choose(conversation, OFFER) and conversation.active()
+        self.assertIsNot(session, conversation)
+        self.assertEqual(len(client.calls), 1)  # nothing went to the conversation's AI
+        self.assertEqual(session.view()["tekst"], f"Do: Mama.\n\n{IS_IT_RIGHT}")  # can still be changed
+        self.assertEqual(choose(session, YES)["tekst"], f"Sprawa: Pytanie.\n\n{IS_IT_RIGHT}")
+        choose(session, YES)
+        self.assertIn("«Mama pytała, czy przyjdę w sobotę na mecz.»", told(client))  # only the sentences
+        self.assertNotIn("Ola pytała", told(client))  # not the whole conversation
+        choose(session, YES)
+        choose(session, SHOW)
+        choose(session, SEND)
+        self.assertEqual(mailbox.mails[0][0], "mama@example.com")
+        view = choose(session, NEXT)  # Dalej after "Wiadomość wysłana do: Mama."
+        self.assertEqual((view["id"], view["status"], view["tekst"]), (conversation.id, PYTANIE, CHAT["wypowiedz"]))
+        self.assertEqual(texts(view["opcje"]), ["Opowiedz o meczu", "Nie teraz"])  # the letter is written
+        choose(conversation, "Nie teraz")
+        self.assertIn("Wybór: Nie teraz (Wiadomość wysłana do: Mama.)", told(client))
+        self.assertEqual(conversation.view()["tekst"], AFTER["wypowiedz"])
+
+    def test_dont_send_and_putting_away_go_back_too(self):
+        for last, expected in ((DONT_SEND, NOT_SENT_INFO), (None, PUT_AWAY_INFO)):
+            letter = (SUMMED_UP, MORE, LETTER) if last else ()
+            kompan, client, mailbox, conversation = conversation_letter(DETAILS, *letter, AFTER)
+            choose(conversation, OFFER)
+            session = conversation.active()
+            choose(session, YES)
+            choose(session, YES)
+            if last:
+                choose(session, "W niedzielę na obiad")
+                choose(session, YES)
+                choose(session, SHOW)
+                view = choose(session, last)
+            else:
+                choose(session, ZMIEN_TEMAT)
+                view = choose(session, LETTER_LATER)
+            self.assertEqual((view["id"], view["tekst"]), (conversation.id, CHAT["wypowiedz"]))
+            self.assertEqual(mailbox.mails, [])
+            choose(conversation, "Nie teraz")
+            self.assertIn(expected, told(client))
+
+    def test_leaving_in_the_letter_and_coming_back_to_the_conversation(self):
+        kompan, client, _, conversation = conversation_letter(DETAILS)
+        choose(conversation, OFFER)
+        session = conversation.active()
+        choose(session, YES)
+        choose(session, YES)
+        session.leave()  # ZAKOŃCZ: the letter is put away
+        self.assertEqual(kompan.letters.draft_id(), session.id)
+        # WRÓĆ DO ROZMOWY after a restart: the letter, where it stopped
+        again = Kompan(kompan.data, AI(client=client), run=lambda work: work(), send=Mailbox())
+        back = again.get(conversation.id).active()
+        self.assertEqual((back.id, back.view()["tekst"]), (session.id, DETAILS["wypowiedz"]))
+        back.come_back()
+        self.assertEqual(again.letters.draft_id(), "")  # not waiting for NAPISZ LIST any more
+
+    def test_a_letter_put_away_and_written_from_napisz_list_ends_there(self):
+        kompan, client, _, conversation = conversation_letter(DETAILS)
+        choose(conversation, OFFER)
+        session = conversation.active()
+        choose(session, YES)
+        choose(session, YES)
+        session.leave()
+        start = kompan.letters.start()  # NAPISZ LIST, Piszemy dalej
+        choose(start, LETTER_GO_ON)
+        self.assertIs(conversation.active(), conversation)
+        self.assertIn(PUT_AWAY_INFO, conversation.info)
+        self.assertEqual(session.returns_to(), "")
+
+    def test_questions_left_are_told_to_the_conversation(self):
+        partly = said("Dobrze.", "Dalej", "Koniec", letter=True,
+                      message=("Wysłać?", "Przyjdę w niedzielę.", ["Mama"], "Cześć Mamo,"))
+        partly["przekaz"]["unanswered"] = ["Co ugotować?"]
+        kompan, client, _ = setup(said("Co robimy?", "Przeczytajmy wiadomość od Mamy", "Nic"),
+                                  SUMMED_UP, MORE, partly, AFTER)
+        kompan.correspondence.receive(mail(body="Przyjdziesz w niedzielę? Co ugotować?"))
+        conversation = kompan.new()
+        choose(conversation, "Przeczytajmy wiadomość od Mamy")
+        choose(conversation, "Odpowiedz")
+        session = conversation.active()
+        choose(session, YES)
+        choose(session, YES)
+        choose(session, SHOW)
+        choose(session, SEND)
+        view = choose(session, NEXT)
+        self.assertEqual(view["id"], conversation.id)
+        # The choice that opened the message goes to the AI now, with what happened
+        last = told(client)
+        self.assertIn("Przeczytajmy wiadomość od Mamy (Wiadomość od: Mama otwarta i pokazana.)", last)
+        self.assertIn("zostały pytania bez odpowiedzi: Co ugotować?", last)
+        self.assertIn("(Wiadomość wysłana do: Mama.)", last)
+        self.assertEqual(conversation.view()["tekst"], AFTER["wypowiedz"])
+
+    def test_reading_a_message_and_napisz_dalej(self):
+        # NAPISZ DALEJ at the user's own message, in WIADOMOŚCI: Listy, in its topic
+        kompan, client, _ = setup(DETAILS)
+        mama = {"imie": "Mama", "email": "mama@example.com"}
+        kompan.correspondence.sent(mama, "Sobota", "Przyjedziesz w sobotę?", "<ours@kompan>", "Sobota")
+        kompan.mailbox.start("lista")
+        view = kompan.mailbox.answer(1)  # Mama - one topic: straight to it
+        self.assertIn(WRITE, view["opcje"])
+        kompan.mailbox.answer(view["opcje"].index(WRITE) + 1)
+        session = kompan.session(kompan.mailbox.view()["rozmowa"])
+        self.assertIsInstance(session, LetterSession)
+        choose(session, YES)
+        self.assertIn("chce napisać dalej do: Mama, w temacie: Sobota", told(client))
+
+    def test_the_conversation_writes_no_letters_itself(self):
+        letter = said("Wysłać?", "OK", "Nie", message=("Wysłać?", "Przyjdę.", ["Mama"]), summary=False, letter=True)
+        kompan, client, mailbox, = setup(letter)
+        conversation = kompan.new()
+        self.assertEqual(conversation.status, PYTANIE)  # no confirmation: przekaz is not the conversation's
+        self.assertFalse(conversation.steps[-1]["ai"]["przekaz"]["tresc"])
+        self.assertFalse(conversation.steps[-1]["ai"]["letter"])
+        schema = client.calls[0]["output_config"]["format"]["schema"]["properties"]
+        for field in ("przekaz", "podsumowanie", "letter"):
+            self.assertNotIn(field, schema)
+        for old in ("## Pisanie listu", "## Przekazywanie innym", "Odłóż list"):
+            self.assertNotIn(old, CONVERSATION_PROMPT)
+
+    def test_bad_proposals_are_corrected(self):
+        def offer(people=("Mama",), topic=QUESTION, sentences="Mama pytała o sobotę.", options=("A", "B")):
+            return said("Co teraz?", *options, skill=(LETTERS, list(people), topic, sentences))
+
+        kompan, _, _ = setup(AFTER)
+        conversation = kompan.new()
+        checks = [(offer(people=("Zosia",)), "skill.people"), (offer(topic="Plotki"), "skill.topic"),
+                  (offer(sentences=""), "skill.sentences"), (offer(options=("A", "B", "C", "D")), "razem najwyżej"),
+                  (said("A?", "B", "C", skill=("gry", [], "", "x")), "skill.name")]
+        for answer, problem in checks:
+            found = conversation._skill_problems(answer, search=False, listed=False)
+            self.assertTrue(any(problem in f for f in found), (problem, found))
+        self.assertEqual(conversation._skill_problems(offer(), search=False, listed=False), [])
+        # Who it is for may be left to Listy
+        self.assertEqual(conversation._skill_problems(offer(people=()), search=False, listed=False), [])
+
+    def test_without_anyone_to_write_to_no_letter_is_proposed(self):
+        data = Path(tempfile.mkdtemp())
+        kompan = Kompan(data, AI(client=FakeClient(CHAT, AFTER)), run=lambda work: work(), send=Mailbox())
+        self.assertEqual(kompan.offered_skills(), {})
+        self.assertIn("Teraz żadnej: pole skill zostaw puste", kompan.system()[1]["text"])
+        conversation = kompan.new()  # the AI proposes it anyway: corrected
+        self.assertIn("pole skill: teraz nie ma dokąd przejść", told(kompan.ai._client, 1))
+        self.assertEqual(texts(conversation.view()["opcje"]), AFTER["opcje"])
+
+
 class PromptTest(unittest.TestCase):
     def test_no_banned_words_and_no_fixed_examples(self):
         for word in ("opiekun", "niepełnosprawn"):
@@ -462,6 +634,34 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(api.post(f"/v1/kompan/rozmowy/{view['id']}/wroc").status_code, 409)
             self.assertEqual(api.post("/v1/kompan/rozmowy", json={"umiejetnosc": "gry"}).status_code, 422)
             self.assertIn("listy_do_kogo", api.get("/v1/kompan/health").json()["interface"])
+        finally:
+            app.state.kompan = old
+
+    def test_from_the_conversation_and_back(self):
+        kompan, client, _ = setup(CHAT, DETAILS)
+        old = app.state.kompan
+        app.state.kompan = kompan
+        try:
+            api = TestClient(app)
+            view = api.post("/v1/kompan/rozmowy", json={}).json()
+            cid = view["id"]
+            self.assertIn("listy_napisz_o_tym", api.get("/v1/kompan/health").json()["interface"])
+            view = api.post(f"/v1/kompan/rozmowy/{cid}/odpowiedz", json={"opcja": 3}).json()  # Napisz o tym list
+            self.assertNotEqual(view["id"], cid)  # AP goes on with the letter
+            self.assertEqual((view["status"], view["tekst"]), (PRZEKAZ, f"Do: Mama.\n\n{IS_IT_RIGHT}"))
+            lid = view["id"]
+            api.post(f"/v1/kompan/rozmowy/{lid}/odpowiedz", json={"opcja": 1})  # Tak
+            api.post(f"/v1/kompan/rozmowy/{lid}/odpowiedz", json={"opcja": 1})  # Tak: the AI asks
+            api.post(f"/v1/kompan/rozmowy/{lid}/wyjscie")  # ZAKOŃCZ
+            # WRÓĆ DO ROZMOWY: the conversation's id, the letter where it stopped
+            self.assertEqual(api.get("/v1/kompan/health").json()["ostatnia"]["id"], cid)
+            view = api.post(f"/v1/kompan/rozmowy/{cid}/powrot").json()
+            self.assertEqual((view["id"], view["tekst"]), (lid, DETAILS["wypowiedz"]))
+            self.assertEqual(api.get(f"/v1/kompan/rozmowy/{cid}").json()["id"], lid)
+            view = api.post(f"/v1/kompan/rozmowy/{lid}/odpowiedz",
+                            json={"opcja": len(view["opcje"]) + 3}).json()  # Zmień temat
+            view = api.post(f"/v1/kompan/rozmowy/{lid}/odpowiedz", json={"opcja": 2}).json()  # Odłóż list
+            self.assertEqual((view["id"], view["status"], view["tekst"]), (cid, PYTANIE, CHAT["wypowiedz"]))
         finally:
             app.state.kompan = old
 
