@@ -2101,13 +2101,15 @@ class Conversation:
     def returns_to(self) -> str:
         return ""  # a conversation goes back nowhere
 
-    def skill_done(self, info: str) -> None:
+    def skill_done(self, info: str, ask: bool = True) -> None:
         """The skill's session ended (the letter went, was dropped or put away): the
-        same screen as before it, the AI hears with the next choice what happened."""
+        same screen as before it, the AI hears with the next choice what happened.
+        ask=False - the user is not coming back here now (the letter goes on from
+        NAPISZ LIST): only detached, no AI asked."""
         with self._lock:
             link, self.skill_session = self.skill_session or {}, None
             self.log.write("umiejetnosc_koniec", umiejetnosc=link.get("skill", ""), informacja=info)
-            if link.get("after"):
+            if link.get("after") and ask:
                 self._choose(link["after"] + info)  # asked to read the message: that choice goes to the AI now
                 return
             self.info += info

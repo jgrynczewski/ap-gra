@@ -76,9 +76,10 @@ NO_PEOPLE = "Teraz nie da się napisać listu: nie ma nikogo na liście albo poc
 NOT_SENT_END = "List nie został wysłany."
 PUT_AWAY_END = "List odłożony. Wróci przy następnym pisaniu listu."
 DRAFT_ASK = "Czeka odłożony list do: {names}, „{title}”. Piszemy go dalej?"
-# What the conversation the letter came from hears, coming back (the user saw it already)
+# What the conversation the letter came from hears, coming back (the user chose it there)
 NOT_SENT_INFO = " (List nie został wysłany.)"
 PUT_AWAY_INFO = " (List odłożony na później: wróci przy następnym pisaniu listu.)"
+TAKEN_OVER_INFO = " (Ten list ta osoba pisze dalej poza rozmową, z „Napisz list”.)"
 NEW_LETTER = "Nowy list"
 # "To wszystko, pokaż list" is the way out: never rejected, and only after it the letter
 SHOW_LETTER = re.compile(r"\bto (?:już )?wszystko\b|\bpoka[żz]\w* list\b", re.I)
@@ -337,7 +338,7 @@ class LetterSession(Conversation):
             came_from = self.setup.pop("back_to", "")
             conversation = self.kompan.get(came_from) if came_from else None
             if conversation is not None:
-                conversation.skill_done(PUT_AWAY_INFO)
+                conversation.skill_done(TAKEN_OVER_INFO, ask=False)  # no AI in the conversation left behind
             self.status = self.setup.pop("resume", None) or self.status
             self.setup.pop("end", None)
             self.log.write("listy_powrot", status=self.status)

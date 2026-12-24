@@ -20,7 +20,8 @@ from kompan.rozmowa import (DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, 
                             LETTER_OTHER, LIMIT, NEXT, NO, NOBODY, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES,
                             ZMIEN_TEMAT, Kompan)
 from kompan.rozmowa import PROMPT as CONVERSATION_PROMPT  # noqa: E402
-from kompan.skills.letters import (DESCRIPTION, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, LetterSession)  # noqa: E402
+from kompan.skills.letters import (DESCRIPTION, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, TAKEN_OVER_INFO,  # noqa: E402
+                                   LetterSession)  # noqa: E402
 from kompan.skrzynka import WRITE  # noqa: E402
 from kompan.skills.letters import (DRAFT_ASK, END, GREETING_END, INVITATION, NOT_FINISHED, NOT_SUMMED_UP, IS_IT_RIGHT, LETTERS,  # noqa: E402
                                    NEW_LETTER, NEW_TOPIC, NO_PEOPLE, NOT_SENT_END, OPEN_TOPIC, OTHER, OTHER_TOPIC, PROMPT,
@@ -531,8 +532,25 @@ class FromConversationTest(unittest.TestCase):
         start = kompan.letters.start()  # NAPISZ LIST, Piszemy dalej
         choose(start, LETTER_GO_ON)
         self.assertIs(conversation.active(), conversation)
-        self.assertIn(PUT_AWAY_INFO, conversation.info)
+        self.assertIn(TAKEN_OVER_INFO, conversation.info)
         self.assertEqual(session.returns_to(), "")
+
+    def test_a_reply_from_reading_written_from_napisz_list_asks_no_ai(self):
+        # Read in the conversation, Odpowiedz, ZAKOŃCZ, then NAPISZ LIST - Piszemy dalej
+        kompan, client, _ = setup(said("Co robimy?", "Przeczytajmy wiadomość od Mamy", "Nic"), DETAILS)
+        kompan.correspondence.receive(mail())
+        conversation = kompan.new()
+        choose(conversation, "Przeczytajmy wiadomość od Mamy")
+        choose(conversation, "Odpowiedz")
+        session = conversation.active()
+        choose(session, YES)  # the letter's AI: DETAILS
+        session.leave()
+        calls = len(client.calls)
+        choose(kompan.letters.start(), LETTER_GO_ON)
+        self.assertEqual(len(client.calls), calls)  # the conversation left behind asks no AI
+        self.assertIs(conversation.active(), conversation)
+        self.assertIn(TAKEN_OVER_INFO, conversation.info)
+        self.assertEqual(session.view()["tekst"], DETAILS["wypowiedz"])
 
     def test_questions_left_are_told_to_the_conversation(self):
         partly = said("Dobrze.", "Dalej", "Koniec", letter=True,
