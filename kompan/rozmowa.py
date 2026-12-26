@@ -1466,7 +1466,9 @@ class Conversation:
 
     def exchange(self, step: dict) -> str:
         answer = step["ai"]
-        chosen = step["wybor"] or ""
+        # The changes in the notes and the state are not what the user said: the
+        # summary would copy the notes into the memory
+        chosen = (step["wybor"] or "").replace(step.get("zmiany") or "\0", "")
         return (f"Kompan: {answer['wypowiedz']}\n"
                 f"Do wyboru: {' | '.join(shown_options(answer))}\n"
                 f"Odpowiedź: {chosen}")
@@ -1586,15 +1588,25 @@ class Conversation:
         at the start (and again after each summary, which changes the start
         anyway). The same text every time, so the whole start stays in the
         cache; what changes later goes with the choices (_told_changes)."""
-        if self.told is None or self.told["folded"] != self.folded:
+        # Who can be written to and the skills (rare changes, but a letter needs
+        # them in full): changed - the whole start again, like after a summary
+        rare = self.kompan.people_for_ai() + self.kompan.skills_for_ai()
+        if self.told is None or self.told["folded"] != self.folded or self.told.get("rare") != rare:
             notes = self.kompan.notes.lines()
             # "known" and "first_notes" - the text of the start, never changed; "notes"
             # and "state" - what the AI knows now, with the changes told since
-            self.told = {"folded": self.folded, "known": self.kompan.known_text(),
+            self.told = {"folded": self.folded, "rare": rare, "known": self.kompan.known_text(),
                          "first_notes": self.kompan.notes.for_ai(notes), "notes": notes,
                          "state": self.kompan.state.current()}
             self._save()
         return self.told
+
+    def told_known(self, key: str, items: dict[str, str]) -> None:
+        """Items this conversation's AI hears about another way (a message sent
+        from it): not told again as a change."""
+        if self.told is not None:
+            self.told = {**self.told, "state": {**self.told["state"],
+                                                key: {**self.told["state"].get(key, {}), **items}}}
 
     def _told_changes(self) -> str:
         """What changed in the notes and in the state since the AI was told (once)."""
@@ -1638,10 +1650,12 @@ class Conversation:
         """The user's choice (with what the AI should know) goes to the AI."""
         # What happened meanwhile is kept apart too: WRÓĆ puts it back for the next choice
         # (news() and _mail_news() mark it as told already)
-        extra = self.info + self._news() + self._told_changes()
+        changes = self._told_changes()
+        extra = self.info + self._news() + changes
         self.info = ""
         self.steps[-1]["wybor"] = f"{stamp()} {message}{extra}{self._budget()}"
         self.steps[-1]["dodatek"] = extra
+        self.steps[-1]["zmiany"] = changes  # not for the summary (exchange)
         self._ask()
 
     def _search(self, generation: int) -> bool:
@@ -1793,7 +1807,12 @@ class Conversation:
             letter = self._letter(flow)
             queued = self._send(flow)
             # The AI knows about it: the next conversation does not tell it as a change
-            self.kompan.state.known("wyslane", {m["id"]: self.kompan.sent_text(m) for m in queued})
+            sent = {m["id"]: self.kompan.sent_text(m) for m in queued}
+            self.kompan.state.known("wyslane", sent)
+            # Nor for this conversation (it hears the result), nor the one a letter goes back to
+            for conversation in (self, self.kompan.get(self.returns_to()) if self.returns_to() else None):
+                if conversation is not None:
+                    conversation.told_known("wyslane", sent)
             self.log.write("wiadomosc_do_wysylki", do=[m["do"] for m in queued], tresc=letter,
                            odpowiedz=bool(flow.get("odpowiedz")), dla_modelu=flow.get("dla_modelu", []))
             # answer() waits a moment for the sending, then the result is shown

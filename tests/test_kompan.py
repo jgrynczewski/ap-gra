@@ -338,6 +338,10 @@ class WhatTheAIKnowsTest(unittest.TestCase):
         conversation.answer(1)
         last = client.calls[2]["messages"][-1]["content"][0]["text"]
         self.assertIn(f"(Zmiany w Twoich notatkach:\n- usunięta: {day(entry['czas'])}: Kibicujesz Legii.", last)
+        # Not what the user said: the summary does not get them
+        exchanges = [conversation.exchange(step) for step in conversation.steps if step["wybor"]]
+        self.assertEqual(len(exchanges), 2)
+        self.assertFalse([e for e in exchanges if "Zmiany w Twoich" in e])
         self.assertNotIn("- nowa:", last)
         self.assertEqual(client.calls[2]["messages"][0]["content"], first["messages"][0]["content"][0]["text"])
 
@@ -805,11 +809,14 @@ class StateTest(unittest.TestCase):
         conversation = kompan.new()
         people(kompan.data, "Jurek", "Ola")
         conversation.answer(1)
-        self.assertEqual(client.calls[0]["system"], client.calls[1]["system"])  # the start is not rewritten
+        # Who can be written to: the whole start again (a letter needs the details)
+        self.assertNotIn("- Ola", client.calls[0]["system"][1]["text"])
+        self.assertIn("- Ola", client.calls[1]["system"][1]["text"])
         self.assertIn("(Zmieniło się, to pewne:\n- Nowa osoba na liście „Komu możesz coś przekazać”: Ola.)",
                       client.calls[1]["messages"][-1]["content"][0]["text"])
         conversation.answer(1)
         self.assertNotIn("Zmieniło się", client.calls[2]["messages"][-1]["content"][0]["text"])  # once
+        self.assertEqual(client.calls[1]["system"], client.calls[2]["system"])  # and cached again
 
     def test_a_sent_message_is_a_change_and_in_the_state(self):
         kompan, client = self.kompan(A1, A2)
@@ -874,7 +881,7 @@ class StateTest(unittest.TestCase):
 
     def test_a_message_sent_in_the_conversation_is_not_a_change(self):
         kompan, client = self.kompan(said("Przekazać Jurkowi?", "Tak", "Nie",
-                                          message=("Przekazać?", "Wygrali.", ["Jurek"], "", "Mecz")), A2, A1)
+                                          message=("Przekazać?", "Wygrali.", ["Jurek"], "", "Mecz")), A2, SUMMARY, A1)
         conversation = sending_poem(kompan)
         view = conversation.view()
         self.assertEqual(view["status"], PRZEKAZ)
@@ -882,6 +889,10 @@ class StateTest(unittest.TestCase):
             conversation.answer(1)
         conversation.answer(texts(conversation.view()["opcje"]).index(SEND) + 1)
         self.assertEqual(len(kompan.outbox.sent()), 1)
+        calls = len(client.calls)
+        while len(client.calls) == calls:  # back to the conversation: the AI heard the result already
+            conversation.answer(1)
+        self.assertNotIn("Wysłana wiadomość", client.calls[-1]["messages"][-1]["content"][0]["text"])
         kompan.new()
         self.assertNotIn("Od ostatniej rozmowy", client.calls[-1]["messages"][0]["content"][0]["text"])
 
