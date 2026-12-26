@@ -32,7 +32,7 @@ from .koszty import CONVERSATION, Costs
 from .skills import Outputs, SkillSettings, Skills
 from .skills.conversation import ConversationSkill
 from .skills.outputs import SaveOutput, SendOutput
-from .notatki import GUESS, MAX_NEW, NOTE_CHARS, REVIEW_MAX, USER, Notes, day
+from .notatki import GUESS, MAX_NEW, NOTE_CHARS, REJECTED_KEY, REVIEW_MAX, USER, Notes, day
 from .poczta import (CLOSED, FROM, NEW as NEW_MAIL, TO, WAITING as MAIL_WAITING, Checker, Correspondence, no_reply,
                      mail_lines, parts, writer)
 from .skrzynka import (ENOUGH, FORWARD, LATER, NEXT, NO_REPLY, REPLY, WRITE, CLOSED_TEXT, TEXTS as MAIL_TEXTS, Mailbox,
@@ -161,8 +161,10 @@ ATTEMPTS = 3  # AI answers per step: the first and up to 2 corrections
 # Exchanges sent to the AI: fold when there are more than WINDOW_MAX, down to
 # WINDOW_KEEP. In batches, so the beginning of the conversation stays the same
 # between questions and the prompt cache works.
-WINDOW_MAX = 30
-WINDOW_KEEP = 20
+# Summing up rewrites the start of the conversation, and with it the whole cache
+# (30k tokens): rarely, by more steps at once - reading 40 steps from the cache is cheap
+WINDOW_MAX = 40
+WINDOW_KEEP = 15
 
 # Fixed buttons added by the code; the AI gets the same words (prompt ->
 # "Wiadomości od systemu")
@@ -172,6 +174,11 @@ ZMIEN_TEMAT = "Zmień temat"
 FIXED = [BLISKO, INNE_PROPOZYCJE, ZMIEN_TEMAT]
 START = "Zacznij nową rozmowę."
 CONTINUED = "Wcześniejsza część tej rozmowy jest w streszczeniu."
+NOTES_WHERE = ("Twoje notatki (pole zapamietaj) są w pierwszej wiadomości rozmowy, z dniem zapisu; "
+               "późniejsze zmiany dochodzą przy wyborach: „(Zmiany w Twoich notatkach: …)”.")
+NOTES_TOLD = "\n\nTwoje notatki (pole zapamietaj):\n{}"
+NOTES_CHANGED = "\n(Zmiany w Twoich notatkach:\n{})"
+STATE_CHANGED = "\n(Zmieniło się, to pewne:\n{})"
 CHOICE = "Wybór: "
 WAITING = " (Wpisów czekających na przegląd: {})"
 
@@ -802,17 +809,24 @@ class Kompan:
         path = self.data / "streszczenie.json"
         return json.loads(path.read_text(encoding="utf-8"))["tekst"] if path.is_file() else ""
 
-    def system(self, prompt: str = PROMPT) -> list[dict]:
-        """prompt - the rules of the skill (the conversation's by default)."""
+    def known_text(self) -> str:
+        """The state and the memory, as a conversation is told them at its start
+        (Conversation._told keeps this text for the whole conversation)."""
         start = self.start_notes()
-        known = (f"{self.state_for_ai()}\n\n"
-                 "## Pamięć (może być nieaktualna)\n\n"
-                 + (f"Notatki startowe:\n{start}\n\n" if start else "")
-                 + "Twoje notatki (pole zapamietaj) są zawsze na końcu ostatniej wiadomości, z dniem zapisu.\n\n"
-                 f"### Streszczenie wcześniejszych rozmów\n\n{self.summary() or 'To Wasza pierwsza rozmowa.'}")
-        # The cache ends here: the rules, the state and what is known change rarely
-        return [{"type": "text", "text": prompt},
-                {"type": "text", "text": known, "cache_control": {"type": "ephemeral"}}]
+        return (f"{self.state_for_ai()}\n\n"
+                "## Pamięć (może być nieaktualna)\n\n"
+                + (f"Notatki startowe:\n{start}\n\n" if start else "")
+                + NOTES_WHERE + "\n\n"
+                f"### Streszczenie wcześniejszych rozmów\n\n{self.summary() or 'To Wasza pierwsza rozmowa.'}")
+
+    def system(self, prompt: str = PROMPT, known: str | None = None) -> list[dict]:
+        """prompt - the rules of the skill (the conversation's by default);
+        known - the state and the memory as told at the start (else now).
+        Two cache points: the rules alone (the same for every conversation of
+        the skill), then with what is known (the same for the whole conversation)."""
+        return [{"type": "text", "text": prompt, "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": self.known_text() if known is None else known,
+                 "cache_control": {"type": "ephemeral"}}]
 
     # --- the state: what the code knows for sure (kompan/stan.py) --------
 
@@ -908,15 +922,14 @@ class Kompan:
         log.write("szukanie_wynik", tekst=text, zrodla=sites)
         return SEARCH_RESULT.format(zapytanie=query, tekst=text, zrodla=", ".join(sites) or "brak")
 
-    def with_notes(self, messages: list[dict], mail: bool = True) -> list[dict]:
-        """The notes go after the last cache point: a new note then costs only
-        its own tokens, not a re-read of the whole conversation (in the system
-        prompt it broke the cache on every saved note)."""
+    def with_mail(self, messages: list[dict]) -> list[dict]:
+        """The state of the mail goes after the last cache point: it is short and
+        it is about now. (The notes are in the first message of the conversation,
+        their changes come with the choices - Conversation._told.)"""
         last = messages[-1]
         content = last["content"]
         blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
-        notes = f"Twoje notatki (pole zapamietaj):\n{self.notes.for_ai()}"
-        blocks.append({"type": "text", "text": f"{notes}\n\n{self.mail_for_ai()}" if mail else notes})
+        blocks.append({"type": "text", "text": self.mail_for_ai()})
         return messages[:-1] + [{"role": last["role"], "content": blocks}]
 
     def mail_for_ai(self) -> str:
@@ -1151,6 +1164,7 @@ class Conversation:
         self.info = ""  # for the AI with the next choice: what happened to a message
         self.reply_to: dict | None = None  # the topic a proposal answers (Kompan.reply_context)
         self.snapshot: dict | None = None  # the state told at the start - saved after the first answer
+        self.told: dict | None = None  # what the AI got at the start, kept the same (_told)
         # A message from someone read during the conversation: {"etap": "pytanie" | "czytaj" |
         # "info", "wiadomosc": id, "czesc": part}; opened because the user chose it: also "wybor" (the
         # chosen answer, goes to the AI after the reading) and "tryb" (Reader)
@@ -1189,6 +1203,7 @@ class Conversation:
         self.skill_session = saved.get("skill_session")
         self.sending = saved.get("wysylany_wiersz")
         self.snapshot = saved.get("migawka")
+        self.told = saved.get("podane")
         self.choosing = saved.get("lista")
         self.offline = saved.get("bez_internetu", False)
         self.no_credit = saved.get("brak_srodkow", False)
@@ -1199,7 +1214,8 @@ class Conversation:
     # --- the AI in the background ---------------------------------------
 
     def _messages(self) -> list[dict]:
-        first = CONTINUED if self.folded else self.opening
+        told = self._told()
+        first = (CONTINUED if self.folded else self.opening) + NOTES_TOLD.format(told["first_notes"])
         messages = [{"role": "user", "content": first}]
         for step in self.steps[self.folded:]:
             messages.append({"role": "assistant", "content": json.dumps(step["ai"], ensure_ascii=False)})
@@ -1380,7 +1396,8 @@ class Conversation:
         """One AI answer (schema-valid, not checked yet). No letters written here:
         only a conversation sending a saved poem has the field przekaz."""
         schema = POEM_SENDING_SCHEMA if self.sending else CONVERSATION_SCHEMA
-        answer = self.kompan.ai.ask(self.log, "rozmowa", self.kompan.system(), self.kompan.with_notes(messages),
+        answer = self.kompan.ai.ask(self.log, "rozmowa", self.kompan.system(known=self.told["known"]),
+                                    self.kompan.with_mail(messages),
                                     schema, cancelled=cancelled)
         return {"skill": NO_SKILL, **answer, "podsumowanie": False, "letter": False,
                 **({} if self.sending else {"przekaz": NO_PROPOSAL})}
@@ -1449,7 +1466,9 @@ class Conversation:
 
     def exchange(self, step: dict) -> str:
         answer = step["ai"]
-        chosen = step["wybor"] or ""
+        # The changes in the notes and the state are not what the user said: the
+        # summary would copy the notes into the memory
+        chosen = (step["wybor"] or "").replace(step.get("zmiany") or "\0", "")
         return (f"Kompan: {answer['wypowiedz']}\n"
                 f"Do wyboru: {' | '.join(shown_options(answer))}\n"
                 f"Odpowiedź: {chosen}")
@@ -1562,6 +1581,65 @@ class Conversation:
         """What happened meanwhile, for the AI: messages sent, new mail."""
         return self.kompan.outbox.news() + self._mail_news()
 
+    # --- what the AI was told at the start: the same until the summary ------
+
+    def _told(self) -> dict:
+        """The state, the memory and the notes as this conversation's AI got them
+        at the start (and again after each summary, which changes the start
+        anyway). The same text every time, so the whole start stays in the
+        cache; what changes later goes with the choices (_told_changes)."""
+        # Who can be written to and the skills (rare changes, but a letter needs
+        # them in full): changed - the whole start again, like after a summary
+        rare = self.kompan.people_for_ai() + self.kompan.skills_for_ai()
+        if self.told is None or self.told["folded"] != self.folded or self.told.get("rare") != rare:
+            notes = self.kompan.notes.lines()
+            # "known" and "first_notes" - the text of the start, never changed; "notes"
+            # and "state" - what the AI knows now, with the changes told since
+            self.told = {"folded": self.folded, "rare": rare, "known": self.kompan.known_text(),
+                         "first_notes": self.kompan.notes.for_ai(notes), "notes": notes,
+                         "state": self.kompan.state.current()}
+            self._save()
+        return self.told
+
+    def told_known(self, key: str, items: dict[str, str]) -> None:
+        """Items this conversation's AI hears about another way (a message sent
+        from it): not told again as a change."""
+        if self.told is not None:
+            self.told = {**self.told, "state": {**self.told["state"],
+                                                key: {**self.told["state"].get(key, {}), **items}}}
+
+    def _told_changes(self) -> str:
+        """What changed in the notes and in the state since the AI was told (once)."""
+        if self.told is None:
+            return ""  # nothing told yet: the start will have it all
+        notes, before = self.kompan.notes.lines(), self.told["notes"]
+        found = []
+        for key, line in notes.items():
+            if key.startswith(REJECTED_KEY):
+                if key not in before:
+                    found.append(f"- nieprawda, nie zapisuj ponownie: {line[2:]}")
+            elif key not in before:
+                found.append(f"- nowa: {line[2:]}")
+            elif line != before[key]:
+                found.append(f"- zmieniona: {line[2:]}")
+        found += [f"- usunięta: {line[2:]}" for key, line in before.items()
+                  if key not in notes and not key.startswith(REJECTED_KEY)]
+        state, told_state = self.kompan.state.current(), self.told["state"]
+        changed = []
+        for source in self.kompan.state.sources:
+            now, then = state.get(source.key, {}), told_state.get(source.key, {})
+            new = {key: text for key, text in now.items() if key not in then}
+            changed += [source.added.format(text) for text in new.values()]
+            if source.removed:
+                changed += [source.removed.format(text) for key, text in then.items() if key not in now]
+            if new:
+                self.kompan.state.known(source.key, new)  # the next conversation does not hear it again
+        if not found and not changed:
+            return ""
+        self.told = {**self.told, "notes": notes, "state": state}
+        return ((NOTES_CHANGED.format("\n".join(found)) if found else "")
+                + (STATE_CHANGED.format("\n".join(f"- {c}" for c in changed)) if changed else ""))
+
     def _choose(self, message: str) -> None:
         """The user's answer to the AI's question goes to the AI."""
         if self.kompan.notes.review_due():
@@ -1572,10 +1650,12 @@ class Conversation:
         """The user's choice (with what the AI should know) goes to the AI."""
         # What happened meanwhile is kept apart too: WRÓĆ puts it back for the next choice
         # (news() and _mail_news() mark it as told already)
-        extra = self.info + self._news()
+        changes = self._told_changes()
+        extra = self.info + self._news() + changes
         self.info = ""
         self.steps[-1]["wybor"] = f"{stamp()} {message}{extra}{self._budget()}"
         self.steps[-1]["dodatek"] = extra
+        self.steps[-1]["zmiany"] = changes  # not for the summary (exchange)
         self._ask()
 
     def _search(self, generation: int) -> bool:
@@ -1727,7 +1807,12 @@ class Conversation:
             letter = self._letter(flow)
             queued = self._send(flow)
             # The AI knows about it: the next conversation does not tell it as a change
-            self.kompan.state.known("wyslane", {m["id"]: self.kompan.sent_text(m) for m in queued})
+            sent = {m["id"]: self.kompan.sent_text(m) for m in queued}
+            self.kompan.state.known("wyslane", sent)
+            # Nor for this conversation (it hears the result), nor the one a letter goes back to
+            for conversation in (self, self.kompan.get(self.returns_to()) if self.returns_to() else None):
+                if conversation is not None:
+                    conversation.told_known("wyslane", sent)
             self.log.write("wiadomosc_do_wysylki", do=[m["do"] for m in queued], tresc=letter,
                            odpowiedz=bool(flow.get("odpowiedz")), dla_modelu=flow.get("dla_modelu", []))
             # answer() waits a moment for the sending, then the result is shown
@@ -2362,7 +2447,8 @@ class Conversation:
             "streszczone": self.folded, "summary_failed": self.summary_failed, "przeglad": self.review, "przekaz": self.message,
             "poprawa": self.fix_for, "informacja": self.info, "odpowiedz_na": self.reply_to,
             "czytanie": self.reading, "wiersz": self.poem, "poprawiany_wiersz": self.fixing,
-            "wysylany_wiersz": self.sending, "migawka": self.snapshot, "lista": self.choosing,
+            "wysylany_wiersz": self.sending, "migawka": self.snapshot, "podane": self.told,
+            "lista": self.choosing,
             "bez_internetu": self.offline, "brak_srodkow": self.no_credit,
             "skill_session": self.skill_session,
             "kroki": self.steps}

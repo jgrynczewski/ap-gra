@@ -313,21 +313,45 @@ class WhatTheAIKnowsTest(unittest.TestCase):
     def test_nothing_known(self):
         kompan, client = make(A1)
         kompan.new()
-        self.assertIn("Jeszcze nic.", client.calls[0]["messages"][-1]["content"][-1]["text"])
+        self.assertIn("Jeszcze nic.", client.calls[0]["messages"][0]["content"][0]["text"])
 
-    def test_notes_are_after_the_cache_point(self):
-        # A new note must not change the cached part (system and earlier messages)
-        kompan, client = make(said("Legia?", "Tak", "Nie", notes=[("Kibicujesz Legii.", USER)]), A2)
-        kompan.new().answer(1)
+    def test_the_start_stays_cached_and_changes_come_with_the_choices(self):
+        # A new note must not change the cached part: the system and the first message
+        # stay the same, the note comes as a change with the next choice
+        kompan, client = make(said("Legia?", "Tak", "Nie", notes=[("Kibicujesz Legii.", USER)]), A2, A1)
+        conversation = kompan.new()
+        conversation.answer(1)
         first, second = client.calls
         self.assertEqual(first["system"], second["system"])
+        self.assertEqual([b.get("cache_control") for b in second["system"]], [{"type": "ephemeral"}] * 2)
         self.assertNotIn("- Kibicujesz", json.dumps(second["system"], ensure_ascii=False))
-        cached, notes = second["messages"][-1]["content"]
-        self.assertIn("cache_control", cached)
-        self.assertNotIn("cache_control", notes)
-        self.assertIn(f"- {day(kompan.notes.entries()[0]['czas'])}: Kibicujesz Legii. [id: ", notes["text"])
-        # The earlier messages carry no notes, so they match what was cached before
         self.assertEqual(second["messages"][0]["content"], first["messages"][0]["content"][0]["text"])
+        cached, mail = second["messages"][-1]["content"]
+        self.assertIn("cache_control", cached)
+        self.assertNotIn("cache_control", mail)
+        self.assertIn("Stan poczty", mail["text"])
+        entry = kompan.notes.entries()[0]
+        self.assertIn(f"(Zmiany w Twoich notatkach:\n- nowa: {day(entry['czas'])}: Kibicujesz Legii. [id: {entry['id']}])",
+                      cached["text"])
+        # Told once; a note removed meanwhile - as a change too
+        kompan.notes.remove(entry["id"], rejected=False)
+        conversation.answer(1)
+        last = client.calls[2]["messages"][-1]["content"][0]["text"]
+        self.assertIn(f"(Zmiany w Twoich notatkach:\n- usunięta: {day(entry['czas'])}: Kibicujesz Legii.", last)
+        # Not what the user said: the summary does not get them
+        exchanges = [conversation.exchange(step) for step in conversation.steps if step["wybor"]]
+        self.assertEqual(len(exchanges), 2)
+        self.assertFalse([e for e in exchanges if "Zmiany w Twoich" in e])
+        self.assertNotIn("- nowa:", last)
+        self.assertEqual(client.calls[2]["messages"][0]["content"], first["messages"][0]["content"][0]["text"])
+
+    def test_the_start_survives_a_restart(self):
+        kompan, client = make(said("Legia?", "Tak", "Nie", notes=[("Kibicujesz Legii.", USER)]), A2)
+        conversation = kompan.new()
+        again = Kompan(kompan.data, AI(client=client), run=lambda work: work(), send=Mailbox())
+        again.get(conversation.id).answer(1)
+        self.assertEqual(client.calls[1]["messages"][0]["content"], client.calls[0]["messages"][0]["content"][0]["text"])
+        self.assertEqual(client.calls[0]["system"], client.calls[1]["system"])
 
     def test_prompt_uses_no_banned_words(self):
         kompan, client = make(A1)
@@ -368,7 +392,8 @@ class WhatTheAIKnowsTest(unittest.TestCase):
         self.assertEqual(conversation.folded, count - WINDOW_KEEP)
         self.assertEqual(conversation.view()["tekst"], A1["wypowiedz"])
         request = client.calls[-1]
-        self.assertEqual(request["messages"][0]["content"], "Wcześniejsza część tej rozmowy jest w streszczeniu.")
+        self.assertTrue(request["messages"][0]["content"].startswith(
+            "Wcześniejsza część tej rozmowy jest w streszczeniu.\n\nTwoje notatki"))
         # Opening + WINDOW_KEEP answers of the AI + the same number of choices
         self.assertEqual(len(request["messages"]), 1 + 2 * WINDOW_KEEP)
         self.assertEqual(request["messages"][1]["role"], "assistant")
@@ -582,10 +607,10 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(entries[0]["rozmowa"], conversation.id)
         self.assertIn("zapamietane", kinds(conversation))
         conversation.answer(1)
-        known = client.calls[1]["messages"][-1]["content"][-1]["text"]
+        known = client.calls[1]["messages"][-1]["content"][0]["text"]  # saved after the start: a change
         today = day(entries[0]["czas"])
-        self.assertIn(f"- {today}: Kibicujesz Legii. [id: {entries[0]['id']}]\n", known)
-        self.assertIn(f"- {today}: Masz brata. (przypuszczenie) [id: {entries[1]['id']}]", known)
+        self.assertIn(f"- nowa: {today}: Kibicujesz Legii. [id: {entries[0]['id']}]\n", known)
+        self.assertIn(f"- nowa: {today}: Masz brata. (przypuszczenie) [id: {entries[1]['id']}])", known)
 
     def test_repeats_are_not_saved_and_versions_are_kept(self):
         kompan, _ = make(said("A?", "B", "C", notes=[("Kibicujesz Legii.", USER)]),
@@ -774,10 +799,24 @@ class StateTest(unittest.TestCase):
         self.assertIn("prawdziwy jest stan", system)
         self.assertIn("- Ola", system)
         self.assertLess(system.index("## Stan"), system.index("## Pamięć"))
-        notes = client.calls[-1]["messages"][-1]["content"][-1]["text"]
+        notes = client.calls[-1]["messages"][0]["content"][0]["text"]  # the notes: in the first message
         self.assertIn(f"- 4.12: {WAITS} [id: {note['id']}]", notes)
         kompan.new()  # told once: the next conversation starts from the new snapshot
         self.assertNotIn("Od ostatniej rozmowy", client.calls[-1]["messages"][0]["content"][0]["text"])
+
+    def test_a_new_person_during_the_conversation_comes_with_the_next_choice(self):
+        kompan, client = self.kompan(A1, A2, A1)
+        conversation = kompan.new()
+        people(kompan.data, "Jurek", "Ola")
+        conversation.answer(1)
+        # Who can be written to: the whole start again (a letter needs the details)
+        self.assertNotIn("- Ola", client.calls[0]["system"][1]["text"])
+        self.assertIn("- Ola", client.calls[1]["system"][1]["text"])
+        self.assertIn("(Zmieniło się, to pewne:\n- Nowa osoba na liście „Komu możesz coś przekazać”: Ola.)",
+                      client.calls[1]["messages"][-1]["content"][0]["text"])
+        conversation.answer(1)
+        self.assertNotIn("Zmieniło się", client.calls[2]["messages"][-1]["content"][0]["text"])  # once
+        self.assertEqual(client.calls[1]["system"], client.calls[2]["system"])  # and cached again
 
     def test_a_sent_message_is_a_change_and_in_the_state(self):
         kompan, client = self.kompan(A1, A2)
@@ -842,7 +881,7 @@ class StateTest(unittest.TestCase):
 
     def test_a_message_sent_in_the_conversation_is_not_a_change(self):
         kompan, client = self.kompan(said("Przekazać Jurkowi?", "Tak", "Nie",
-                                          message=("Przekazać?", "Wygrali.", ["Jurek"], "", "Mecz")), A2, A1)
+                                          message=("Przekazać?", "Wygrali.", ["Jurek"], "", "Mecz")), A2, SUMMARY, A1)
         conversation = sending_poem(kompan)
         view = conversation.view()
         self.assertEqual(view["status"], PRZEKAZ)
@@ -850,6 +889,10 @@ class StateTest(unittest.TestCase):
             conversation.answer(1)
         conversation.answer(texts(conversation.view()["opcje"]).index(SEND) + 1)
         self.assertEqual(len(kompan.outbox.sent()), 1)
+        calls = len(client.calls)
+        while len(client.calls) == calls:  # back to the conversation: the AI heard the result already
+            conversation.answer(1)
+        self.assertNotIn("Wysłana wiadomość", client.calls[-1]["messages"][-1]["content"][0]["text"])
         kompan.new()
         self.assertNotIn("Od ostatniej rozmowy", client.calls[-1]["messages"][0]["content"][0]["text"])
 
