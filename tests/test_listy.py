@@ -23,7 +23,7 @@ from kompan.rozmowa import PROMPT as CONVERSATION_PROMPT  # noqa: E402
 from kompan.skills.letters import (DESCRIPTION, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, TAKEN_OVER_INFO,  # noqa: E402
                                    LetterSession)  # noqa: E402
 from kompan.skrzynka import WRITE  # noqa: E402
-from kompan.skills.letters import (DRAFT_ASK, END, GREETING_END, INVITATION, NOT_FINISHED, NOT_SUMMED_UP, IS_IT_RIGHT, LETTERS,  # noqa: E402
+from kompan.skills.letters import (DRAFT_ASK, END, GREETING_END, INVITATION, NOT_FINISHED, NOT_SHOWN_AFTER_YES, NOT_SUMMED_UP, IS_IT_RIGHT, LETTERS,  # noqa: E402
                                    NEW_LETTER, NEW_TOPIC, NO_PEOPLE, NOT_SENT_END, OPEN_TOPIC, OTHER, OTHER_TOPIC, PROMPT,
                                    PUT_AWAY_END, QUESTION, SETTLED_TOPIC, SOMEONE_ELSE, TOPICS, WHAT_ASK, WHO_ASK)
 from kreator.ai import AI  # noqa: E402
@@ -241,6 +241,17 @@ class WholeLetterTest(unittest.TestCase):
         view = choose(session, SHOW)
         self.assertIn(NOT_SUMMED_UP, told(client))
         view = choose(session, YES)
+        self.assertEqual(view["status"], PRZEKAZ)
+        self.assertEqual(len(client.calls), 4)
+
+    def test_after_that_is_all_and_yes_the_letter_not_a_new_start(self):
+        # The real AI (2026-12-26): after "To wszystko" and Tak under the summary it
+        # asked "Od czego zaczniemy list?" - refused, the letter comes
+        kompan, client, _ = setup(MORE, SUMMED_UP, MORE, LETTER)
+        session = to_mama(kompan)
+        choose(session, SHOW)
+        view = choose(session, YES)
+        self.assertIn(NOT_SHOWN_AFTER_YES, told(client))
         self.assertEqual(view["status"], PRZEKAZ)
         self.assertEqual(len(client.calls), 4)
 
