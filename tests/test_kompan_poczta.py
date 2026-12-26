@@ -1554,7 +1554,8 @@ class RecordingsTest(unittest.TestCase):
                 self.assertEqual((wav.getframerate(), wav.getnchannels()), (22050, 1))
                 frames = wav.getnframes()
             self.assertAlmostEqual(frames / 22050, 0.5 + 0.5 + 0.2, places=2)  # label + gap + recording
-        self.assertIn("Nagranie 1 z 2.", self.narrator.texts)
+        self.assertIn("Nagranie 1 z 2: glos A.", self.narrator.texts)  # the name too: "glos_A"
+        self.assertIn("Nagranie 2 z 2: glos B.", self.narrator.texts)
 
     def test_a_recording_that_cannot_be_played_is_an_attachment(self):
         message = self.receive(with_recordings(("glos.wav", "audio", "wav", wav_bytes()),
@@ -1605,6 +1606,19 @@ class RecordingsTest(unittest.TestCase):
         self.narrator.recording = good
         self.receive(mail(subject="Inny", body="Coś innego."))  # the next mail: tried again
         self.assertTrue(self.kompan.correspondence.get(message["id"])["nagrania"][0]["gotowe"])
+
+    def test_a_name_piper_cannot_say_leaves_it_out(self):
+        good = self.narrator.recording
+
+        def picky(text):
+            if "dziwna" in text:
+                raise RuntimeError("piper")
+            return good(text)
+
+        self.narrator.recording = picky
+        message = self.receive(with_recordings(("dziwna.wav", "audio", "wav", wav_bytes())))
+        self.assertTrue(message["nagrania"][0]["gotowe"])
+        self.assertIn("Nagranie 1 z 1.", self.narrator.texts)
 
     def test_two_mails_alike_have_their_own_recordings(self):
         raw = with_recordings(("glos.wav", "audio", "wav", wav_bytes()))
