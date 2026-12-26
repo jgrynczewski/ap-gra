@@ -149,8 +149,8 @@ TITLE_CHARS = 60
 # The memory of all conversations (owner 2026-12-26: more memory). Before: the
 # prompt asked for 2000 with the limit 4000, the AI wrote ~4300 and 654 of 787
 # summaries were refused (10-25.12) - paid for, and the memory not updated
-SUMMARY_CHARS = 6000  # the prompt asks for 4500; much more than that is a bad answer
-SUMMARY_TARGET = 4500  # what the prompt asks for - the correction asks for it again
+SUMMARY_CHARS = 6000  # the prompt asks for 3500; much more than that is a bad answer
+SUMMARY_TARGET = 3500  # what the prompt asks for - the correction asks for it again
 SUMMARY_NEAR = 5000  # the old summary this long and a failed summary: an error in the log
 # After a failed summary (too long even after the correction) a conversation is
 # not summed up again before this: every attempt is paid for

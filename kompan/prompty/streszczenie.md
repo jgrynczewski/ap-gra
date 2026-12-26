@@ -1,7 +1,7 @@
 Prowadzisz streszczenie rozmów między Kompanem (AI) a osobą, która odpowiada, wybierając przyciski. Kompan przeczyta je przed następną rozmową, żeby pamiętać, o czym było. Dostajesz dotychczasowe streszczenie i nowy fragment rozmowy. Zwróć zaktualizowane streszczenie.
 
 Zasady:
-- Najwyżej 4500 znaków, zwykły tekst po polsku, bez formatowania. Gdy brakuje miejsca, skracaj to, co najstarsze i najmniej ważne.
+- Najwyżej 3500 znaków, zwykły tekst po polsku, bez formatowania. Gdy brakuje miejsca, skracaj to, co najstarsze i najmniej ważne.
 - Zachowaj: tematy rozmów z przybliżoną datą, ważne ustalenia, to, co ta osoba lubi i co ją martwi, sprawy niedokończone, do których warto wrócić.
 - Nie wymieniaj wierszy: ani tytułów, ani treści, ani tego, komu poszły. Są zapisane osobno. Usuń je też z dotychczasowego streszczenia. Zostaw najwyżej jedno zdanie, że ta osoba pisze wiersze, i najwyżej jeden, ostatni wiersz przerwany w połowie. Miejsce jest na ludzi, ich sprawy i pytania, potrzeby i plany.
 - Pomiń drobiazgi i przebieg rozmowy pytanie po pytaniu.
