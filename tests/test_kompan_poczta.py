@@ -2,6 +2,7 @@
 made here - no internet, no key, no cost."""
 
 import email
+import email.policy
 import json
 import sys
 import tempfile
@@ -20,7 +21,8 @@ from kompan.rozmowa import (CZYTANIE, LETTER_LATER, NEXT as GO_ON, NOBODY, PRZEK
                             THATS_ALL, YES, ZMIEN_TEMAT, asks_for_mail, mail_refusal)
 from kompan.skills.letters import (END, LETTER_GO_ON, NEW_LETTER, QUESTION, REQUEST,  # noqa: E402
                                    SOMEONE_ELSE, WHO_ASK, LetterSession)
-from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, FORWARD, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
+from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, FORWARD, KONIEC, LATER, LISTEN_AGAIN,  # noqa: E402
+                             NEXT, NEXT_RECORDING, NO_REPLY,
                              POCZTA, REPLY, ROZMOWA, WRITE, announcement, entry_news, names_short, pages,
                              postponed_news, reminder)
 from kompan.poczta import names_and  # noqa: E402
@@ -1473,6 +1475,134 @@ class MailFirstTest(unittest.TestCase):
         self.assertIn("Jurek chwali", text)
         self.assertIn("Turnaua", text)
         self.assertEqual(len(kompan.notes.entries()), 4)  # they stay in the file
+
+
+def wav_bytes(seconds=0.2, rate=16000, level=8000):
+    """A short tone as .wav, like a recording someone sends."""
+    import io
+    import wave
+
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(b"".join(int(level * (-1) ** (i // 20)).to_bytes(2, "little", signed=True)
+                                 for i in range(int(seconds * rate))))
+    return out.getvalue()
+
+
+def with_recordings(*files, body="Który głos?"):
+    """A mail from Jurek with attachments: (name, maintype, subtype, data)."""
+    message = email.message_from_bytes(mail(sender="jurek@example.com", subject="Głosy", body=body,
+                                            auth=GOOD.replace("mama", "jurek"), name="Jurek"),
+                                       policy=email.policy.default)
+    for name, main, sub, data in files:
+        message.add_attachment(data, maintype=main, subtype=sub, filename=name)
+    return bytes(message)
+
+
+class RecordingsTest(unittest.TestCase):
+    """Recordings sent in a mail: listened to on the screens of the message
+    (kompan/zalaczniki.py)."""
+
+    def setUp(self):
+        from test_kompan import WavNarrator
+
+        self.narrator = WavNarrator()
+        data = Path(tempfile.mkdtemp())
+        people(data)
+        self.kompan, _ = make(data=data, send=Mailbox(), narrator=self.narrator)
+
+    def receive(self, raw):
+        message = self.kompan.correspondence.receive(raw)
+        self.kompan.record_message(message)
+        return self.kompan.correspondence.get(message["id"])
+
+    def test_parse_keeps_the_recordings(self):
+        parsed = parse(with_recordings(("glos_A.mp3", "audio", "mpeg", b"abc"), ("a.jpg", "image", "jpeg", b"x")))
+        self.assertEqual([(r["nazwa"], r["dane"]) for r in parsed["nagrania"]], [("glos_A.mp3", b"abc")])
+        self.assertEqual(len(parsed["zalaczniki"]), 2)
+
+    def test_listen_to_each_then_the_usual_end(self):
+        message = self.receive(with_recordings(("glos_A.wav", "audio", "wav", wav_bytes()),
+                                               ("glos_B.wav", "audio", "x-wav", wav_bytes(level=500))))
+        self.assertEqual([r["gotowe"] for r in message["nagrania"]], [True, True])
+        box = self.kompan.mailbox
+        view = box.start("nowe")
+        self.assertIn("Są nagrania (2), posłuchasz ich na następnych ekranach.", view["tekst"])
+        self.assertEqual(view["opcje"], [NEXT])
+        view = box.answer(1)
+        self.assertTrue(view["tekst"].startswith("Nagranie 1 z 2: glos_A\nOd: Jurek, "), view["tekst"])
+        self.assertEqual(view["opcje"], [NEXT_RECORDING, LISTEN_AGAIN])
+        first = view["tekst"]
+        view = box.answer(2)  # again: another screen text (AP plays it again), the same sound
+        self.assertEqual(view["tekst"], first + "\n(jeszcze raz)")
+        view = box.answer(1)
+        self.assertTrue(view["tekst"].startswith("Nagranie 2 z 2: glos_B"))
+        self.assertEqual(view["opcje"], [LISTEN_AGAIN, NEXT])
+        view = box.answer(2)
+        self.assertEqual(view["tekst"], "To wszystkie nagrania od: Jurek.")
+        self.assertEqual(view["opcje"], [REPLY, AGAIN, LATER, NO_REPLY])
+        # Every recording screen has its sound: "Nagranie 1 z 2." and the recording, made louder when quiet
+        import wave
+
+        from engine import voice
+        for text in (first, first + "\n(jeszcze raz)"):
+            path = self.narrator.cache / f"{voice.key(text)}.wav"
+            with wave.open(str(path), "rb") as wav:
+                self.assertEqual((wav.getframerate(), wav.getnchannels()), (22050, 1))
+                frames = wav.getnframes()
+            self.assertAlmostEqual(frames / 22050, 0.5 + 0.5 + 0.2, places=2)  # label + gap + recording
+        self.assertIn("Nagranie 1 z 2.", self.narrator.texts)
+
+    def test_a_recording_that_cannot_be_played_is_an_attachment(self):
+        message = self.receive(with_recordings(("glos.wav", "audio", "wav", wav_bytes()),
+                                               ("telefon.m4a", "audio", "mp4", b"not a recording")))
+        self.assertEqual([r["gotowe"] for r in message["nagrania"]], [True, False])
+        view = self.kompan.mailbox.start("nowe")
+        self.assertIn("Jest nagranie, posłuchasz go na następnym ekranie. Są też załączniki: 1 plik, "
+                      "których nie pokażę.", view["tekst"])
+        view = self.kompan.mailbox.answer(1)
+        self.assertTrue(view["tekst"].startswith("Nagranie 1 z 1: glos"))  # numbered among the playable ones
+        self.assertEqual(view["opcje"], [LISTEN_AGAIN, NEXT])
+
+    def test_without_the_narrator_only_told(self):
+        data = Path(tempfile.mkdtemp())
+        people(data)
+        kompan, _ = make(data=data, send=Mailbox())
+        message = kompan.correspondence.receive(with_recordings(("glos.wav", "audio", "wav", wav_bytes())))
+        kompan.record_message(message)
+        view = kompan.mailbox.start("nowe")
+        self.assertIn("Są załączniki: 1 plik, których nie pokażę.", view["tekst"])
+        self.assertEqual(view["opcje"], [REPLY, AGAIN, LATER, NO_REPLY])
+
+    def test_too_big_is_not_kept(self):
+        from kompan import zalaczniki
+
+        with mock.patch.object(zalaczniki, "MAX_BYTES", 10):
+            message = self.receive(with_recordings(("glos.wav", "audio", "wav", wav_bytes())))
+        self.assertEqual(message["nagrania"], [])
+        self.assertIn("Są załączniki: 1 plik", self.kompan.mailbox.start("nowe")["tekst"])
+
+    def test_in_the_conversation_too(self):
+        self.kompan, _ = make(said("Jak minął dzień?", "Dobrze", "Źle"),
+                              said("A co jutro?", "Nic", "Spacer", mail=True),
+                              data=self.kompan.data, send=Mailbox(), narrator=self.narrator)
+        conversation = self.kompan.new()
+        self.receive(with_recordings(("glos_A.wav", "audio", "wav", wav_bytes())))
+        conversation.answer(1)
+        self.assertEqual(conversation.view()["status"], CZYTANIE)
+        if "Jest nagranie" not in conversation.view()["tekst"]:
+            conversation.answer(1)  # Tak - read it
+        self.assertIn("Jest nagranie", conversation.view()["tekst"])
+        conversation.answer(1)  # Dalej
+        view = conversation.view()
+        self.assertTrue(view["tekst"].startswith("Nagranie 1 z 1: glos_A"))
+        conversation.answer(1)  # Posłuchaj jeszcze raz - kept between the requests
+        self.assertTrue(conversation.view()["tekst"].endswith("(jeszcze raz)"))
+        conversation.answer(2)  # Dalej
+        self.assertEqual(conversation.view()["tekst"], "To wszystkie nagrania od: Jurek.")
 
 
 class BounceTest(unittest.TestCase):

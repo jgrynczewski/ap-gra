@@ -35,8 +35,10 @@ from .skills.outputs import SaveOutput, SendOutput
 from .notatki import GUESS, MAX_NEW, NOTE_CHARS, REJECTED_KEY, REVIEW_MAX, USER, Notes, day
 from .poczta import (CLOSED, FROM, NEW as NEW_MAIL, TO, WAITING as MAIL_WAITING, Checker, Correspondence, no_reply,
                      mail_lines, parts, writer)
+from . import zalaczniki
 from .skrzynka import (ENOUGH, FORWARD, LATER, NEXT, NO_REPLY, REPLY, WRITE, CLOSED_TEXT, TEXTS as MAIL_TEXTS, Mailbox,
-                       open_group, pages, people_count, postponed_news, reader_for, short_header)
+                       RECORDINGS_END, open_group, pages, people_count, postponed_news, reader_for,
+                       recording_screens, short_header, when as mail_when)
 from .stan import Source, State, changes_text
 from .wiadomosci import SENT, Outbox, People
 from .wiersze import Poems
@@ -1031,9 +1033,34 @@ class Kompan:
     def record_message(self, message: dict) -> None:
         """A new message: all its screens recorded at once (the service's loop); in
         a conversation of many people - the screens of the conversation, as read."""
+        message = self.prepare_recordings(message)
         self.record_texts(pages(message))
+        if recording_screens(message):
+            self.record_texts([RECORDINGS_END.format(writer(message))])
         if self.correspondence.group(message["temat_id"]):
             self.record_texts(reader_for(self.correspondence, message, "nowa").screens or [])
+
+    def prepare_recordings(self, message: dict) -> dict:
+        """Recordings sent in the mail made playable (zalaczniki.py), before its
+        screens are recorded: a recording that cannot be played is told as an
+        attachment that is not shown."""
+        if not message.get("nagrania") or all("gotowe" in r for r in message["nagrania"]):
+            return message
+        folder = self.data / "zalaczniki" / message["id"]
+        # Numbered among the ones that can be played ("Nagranie 2 z 3")
+        can = [r for r in message["nagrania"] if self.narrator and zalaczniki.can_play(folder / r["plik"])]
+        stamp_ = mail_when(message["czas"])
+        recordings = []
+        for r in message["nagrania"]:
+            ready = False
+            if r in can:
+                n = can.index(r) + 1
+                text = zalaczniki.screen_text(message, n, len(can), r["nazwa"], stamp_)
+                ready = zalaczniki.make(self.narrator, folder / r["plik"], n, len(can), text)
+            recordings.append({**r, "gotowe": ready})
+        logger.info("mail recordings id=%s kept=%s playable=%s", message["id"], len(recordings),
+                    sum(r["gotowe"] for r in recordings))
+        return self.correspondence.update(message["id"], nagrania=recordings)
 
     def reply_context(self, message: dict) -> dict:
         """What a reply to this message (or a next message in its topic) needs."""
@@ -1992,7 +2019,7 @@ class Conversation:
         if reading["etap"] == "info":
             return CLOSED_TEXT.format(message["osoba"]), [NEXT]
         reader = reader_for(self.kompan.correspondence, message, reading.get("tryb", "nowa"))
-        reader.part = reading["czesc"]
+        reader.part, reader.again = reading["czesc"], reading.get("jeszcze_raz", False)
         return reader.screen()
 
     def _reading_answer(self, chosen: str) -> None:
@@ -2013,9 +2040,9 @@ class Conversation:
             return self._reading_end(MAIL_CLOSED.format(writer(message)), "nie_odpowiadam")
         else:
             reader = reader_for(self.kompan.correspondence, message, reading.get("tryb", "nowa"))
-            reader.part = reading["czesc"]
+            reader.part, reader.again = reading["czesc"], reading.get("jeszcze_raz", False)
             action = reader.choose(chosen)
-            reading["czesc"] = reader.part
+            reading["czesc"], reading["jeszcze_raz"] = reader.part, reader.again
             if action in (REPLY, WRITE, FORWARD):
                 # The letter is written in Listy; coming back, the conversation goes on from here
                 message = reader.message  # many people: the last message of the conversation

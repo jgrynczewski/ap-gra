@@ -21,6 +21,8 @@ WORKDIR /app
 COPY requirements.txt requirements-audio.txt ./
 RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt
 RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements-audio.txt
+COPY requirements-kompan.txt ./
+RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements-kompan.txt
 COPY engine engine
 COPY api api
 COPY kreator kreator
