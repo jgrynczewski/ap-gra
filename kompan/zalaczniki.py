@@ -3,7 +3,7 @@ the mail comes and played on the screens of the message.
 
 AP plays only .wav (an old pygame), and people send .mp3, .ogg, .flac, .wav:
 here each one becomes a .wav like Piper's (16-bit mono, the same rate), with
-"Nagranie 1 z 4." spoken before it - the user does not read the screen. Other
+"Nagranie 1 z 4: glos A." spoken before it - the user does not read the screen. Other
 formats (.m4a from phones) are told as attachments that are not shown.
 
 The .wav goes to the narrator's cache under the key of its screen text, so
@@ -28,7 +28,8 @@ EXTENSIONS = (".mp3", ".wav", ".ogg", ".oga", ".flac", ".m4a", ".aac", ".opus", 
 GAP_SECONDS = 0.5  # between "Nagranie 1 z 4." and the recording
 CONVERTED = ".pcm"  # the decoded samples next to the file from the mail
 
-LABEL = "Nagranie {} z {}."
+LABEL = "Nagranie {} z {}: {}."  # with the name: "glos_B" - the sender may ask for a letter
+NAME_CHARS = 40
 SCREEN = "Nagranie {} z {}: {}\nOd: {}, {}."
 AGAIN_MARK = "\n(jeszcze raz)"
 
@@ -82,10 +83,20 @@ def convert(source: Path, rate: int) -> bool:
     return True
 
 
-def label_sound(narrator, number: int, count: int):
-    """(rate, frames) of "Nagranie 1 z 4." in the narrator's voice; None - Piper failed."""
+def spoken_name(name: str) -> str:
+    """The file name as said: "glos_B.mp3" - "glos B"."""
+    return " ".join((Path(name).stem or name).replace("_", " ").replace("-", " ").split())[:NAME_CHARS].strip()
+
+
+def label(number: int, count: int, name: str) -> str:
+    said = spoken_name(name)
+    return LABEL.format(number, count, said) if said else f"Nagranie {number} z {count}."
+
+
+def label_sound(narrator, number: int, count: int, name: str = ""):
+    """(rate, frames) of "Nagranie 1 z 4: glos A." in the narrator's voice; None - Piper failed."""
     try:
-        with wave.open(str(narrator.recording(LABEL.format(number, count))), "rb") as wav:
+        with wave.open(str(narrator.recording(label(number, count, name))), "rb") as wav:
             if wav.getsampwidth() != 2 or wav.getnchannels() != 1:
                 return None
             return wav.getframerate(), wav.readframes(wav.getnframes())
@@ -104,7 +115,7 @@ def prepare(narrator, folder: Path, message: dict, recordings: list[dict], when:
     rate = first[0]
     found = [{**r, "gotowe": None if convert(folder / r["plik"], rate) else False} for r in recordings]
     playable = [r for r in found if r["gotowe"] is None]
-    labels = [label_sound(narrator, n, len(playable)) for n in range(1, len(playable) + 1)]
+    labels = [label_sound(narrator, n, len(playable), r["nazwa"]) for n, r in enumerate(playable, start=1)]
     if None in labels:
         return recordings
     for n, (r, label) in enumerate(zip(playable, labels), start=1):
