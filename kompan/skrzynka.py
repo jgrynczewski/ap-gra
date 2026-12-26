@@ -177,8 +177,10 @@ MAX_PARTS = 99  # for the room under the header: "99" is as long as a note gets
 MIN_FIRST_LINES = 2  # less room under the header: the header alone on the first screen
 
 
-def pages(message: dict, head: str | None = None) -> list[str]:
-    """The texts of all the screens of a message; head - instead of its header."""
+def pages(message: dict, head: str | None = None, recordings: bool = True) -> list[str]:
+    """The texts of all the screens of a message; head - instead of its header;
+    recordings - its recordings are on the next screens (not in a conversation
+    of many people: told as attachments)."""
     text = readable(message["tresc"])
     head = header(message) if head is None else head
     # The first part shares the screen with the header (counted with the longest note on parts)
@@ -197,21 +199,19 @@ def pages(message: dict, head: str | None = None) -> list[str]:
             first = head + (LONGER.format(count) if count > 1 else "")
             text = f"{first}\n\n{piece}" if piece else first
         if i == len(pieces) - 1 and message.get("zalaczniki"):
-            text += "\n\n" + attachments_text(message["zalaczniki"], len(playable(message)))
+            text += "\n\n" + attachments_text(message["zalaczniki"], len(playable(message)) if recordings else 0)
         texts.append(text)
     return texts
 
 
 def playable(message: dict) -> list[dict]:
     """The recordings of a message that can be played (made when it came)."""
-    return [r for r in message.get("nagrania", []) if r.get("gotowe")]
+    return [r for r in message.get("nagrania", []) if r.get("gotowe") is True and r.get("tekst")]
 
 
 def recording_screens(message: dict) -> list[str]:
-    """The texts of the screens with the recordings (their .wav - zalaczniki.make)."""
-    found = playable(message)
-    return [zalaczniki.screen_text(message, n, len(found), r["nazwa"], when(message["czas"]))
-            for n, r in enumerate(found, start=1)]
+    """The texts of the screens with the recordings (their .wav - zalaczniki.prepare)."""
+    return [r["tekst"] for r in playable(message)]
 
 
 TOPIC_INTRO = "Rozmowa: {}. Piszą: {}."
@@ -239,7 +239,7 @@ def thread_pages(topic: str, names: list[str], messages: list[dict], history: li
         screens += parts("\n\n".join([f"{intro} {HISTORY_INTRO}", *said]))
     for i, message in enumerate(messages):
         head = short_header(message)
-        screens += pages(message, f"{intro} {head}" if i == 0 and not history else head)
+        screens += pages(message, f"{intro} {head}" if i == 0 and not history else head, recordings=False)
     return screens
 
 

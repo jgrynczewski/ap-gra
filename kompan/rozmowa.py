@@ -1033,7 +1033,8 @@ class Kompan:
     def record_message(self, message: dict) -> None:
         """A new message: all its screens recorded at once (the service's loop); in
         a conversation of many people - the screens of the conversation, as read."""
-        message = self.prepare_recordings(message)
+        self.retry_recordings()  # earlier mails waiting for Piper too
+        message = self.correspondence.get(message["id"]) or message
         self.record_texts(pages(message))
         if recording_screens(message):
             self.record_texts([RECORDINGS_END.format(writer(message))])
@@ -1042,25 +1043,29 @@ class Kompan:
 
     def prepare_recordings(self, message: dict) -> dict:
         """Recordings sent in the mail made playable (zalaczniki.py), before its
-        screens are recorded: a recording that cannot be played is told as an
-        attachment that is not shown."""
-        if not message.get("nagrania") or all("gotowe" in r for r in message["nagrania"]):
+        screens are recorded: one that cannot be played is told as an attachment
+        that is not shown. Piper off or failing - tried again with the next mail
+        (record_message) and at the start of the service."""
+        if self.narrator is None or all("gotowe" in r for r in message.get("nagrania", [])):
             return message
-        folder = self.data / "zalaczniki" / message["id"]
-        # Numbered among the ones that can be played ("Nagranie 2 z 3")
-        can = [r for r in message["nagrania"] if self.narrator and zalaczniki.can_play(folder / r["plik"])]
-        stamp_ = mail_when(message["czas"])
-        recordings = []
-        for r in message["nagrania"]:
-            ready = False
-            if r in can:
-                n = can.index(r) + 1
-                text = zalaczniki.screen_text(message, n, len(can), r["nazwa"], stamp_)
-                ready = zalaczniki.make(self.narrator, folder / r["plik"], n, len(can), text)
-            recordings.append({**r, "gotowe": ready})
+        try:
+            recordings = zalaczniki.prepare(self.narrator, self.data / "zalaczniki" / message["id"], message,
+                                            message["nagrania"], mail_when(message["czas"]))
+        except Exception as error:  # noqa: BLE001 - a full disk: the mail is read without them
+            logger.warning("mail recordings failed id=%s kind=%s", message["id"], type(error).__name__)
+            return message
         logger.info("mail recordings id=%s kept=%s playable=%s", message["id"], len(recordings),
-                    sum(r["gotowe"] for r in recordings))
+                    sum(r.get("gotowe") is True for r in recordings))
         return self.correspondence.update(message["id"], nagrania=recordings)
+
+    def retry_recordings(self) -> None:
+        """Mails whose recordings were not made yet (Piper failed): again."""
+        for message in self.correspondence._all():
+            if any("gotowe" not in r for r in message.get("nagrania", [])):
+                message = self.prepare_recordings(message)
+                if all("gotowe" in r for r in message.get("nagrania", [])):
+                    self.record_texts(pages(message) + ([RECORDINGS_END.format(writer(message))]
+                                                        if recording_screens(message) else []))
 
     def reply_context(self, message: dict) -> dict:
         """What a reply to this message (or a next message in its topic) needs."""

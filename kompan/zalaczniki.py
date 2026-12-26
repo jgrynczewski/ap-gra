@@ -7,10 +7,11 @@ here each one becomes a .wav like Piper's (16-bit mono, the same rate), with
 formats (.m4a from phones) are told as attachments that are not shown.
 
 The .wav goes to the narrator's cache under the key of its screen text, so
-the screen gets it like any other recording (audio_of).
+the screen gets it like any other recording (audio_of). AP keeps recordings
+by name, so the screen text of every recording is one of a kind (kept in the
+message: "tekst").
 """
 
-import array
 import logging
 import wave
 from pathlib import Path
@@ -25,8 +26,7 @@ MAX_RECORDINGS = 8
 MAX_SECONDS = 10 * 60
 EXTENSIONS = (".mp3", ".wav", ".ogg", ".oga", ".flac", ".m4a", ".aac", ".opus", ".amr", ".wma")
 GAP_SECONDS = 0.5  # between "Nagranie 1 z 4." and the recording
-LOUDEST = 0.9  # quiet recordings made louder up to this part of the scale
-MAX_GAIN = 4.0
+CONVERTED = ".pcm"  # the decoded samples next to the file from the mail
 
 LABEL = "Nagranie {} z {}."
 SCREEN = "Nagranie {} z {}: {}\nOd: {}, {}."
@@ -39,77 +39,90 @@ def is_recording(name: str, kind: str) -> bool:
 
 def save(folder: Path, files: list[dict]) -> list[dict]:
     """The recordings of a new mail on disk: [{"nazwa", "plik"}] ("plik" - the
-    name in folder). Too big or too many - not kept (told as attachments)."""
+    name in folder). Too big, too many or a write error - not kept (told as
+    attachments); the mail itself is never lost because of them."""
     kept = []
     for n, item in enumerate(files[:MAX_RECORDINGS], start=1):
         data = item["dane"]
         if not data or len(data) > MAX_BYTES:
             logger.info("recording not kept bytes=%s", len(data or b""))
             continue
-        folder.mkdir(parents=True, exist_ok=True)
         name = f"{n}{Path(item['nazwa']).suffix.lower()[:6]}"
-        (folder / name).write_bytes(data)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(data)
+        except OSError as error:
+            logger.warning("recording not saved kind=%s", type(error).__name__)
+            continue
         kept.append({"nazwa": item["nazwa"], "plik": name})
     return kept
 
 
 def screen_text(message: dict, number: int, count: int, name: str, when: str) -> str:
-    """The text of the screen with the recording; the sender and the time make it
-    one of a kind (the key of the recording, AP keeps recordings by name)."""
     return SCREEN.format(number, count, Path(name).stem or name, message["osoba"], when)
 
 
-def decode(path: Path, rate: int) -> bytes | None:
-    """16-bit mono samples at the rate; None - a format that cannot be played."""
+def convert(source: Path, rate: int) -> bool:
+    """The file from the mail decoded once to 16-bit mono samples at the rate
+    (source + CONVERTED); False - a format that cannot be played."""
+    target = source.with_name(source.name + CONVERTED)
+    if target.exists():
+        return True
     try:
         import miniaudio
 
-        sound = miniaudio.decode_file(str(path), output_format=miniaudio.SampleFormat.SIGNED16,
+        sound = miniaudio.decode_file(str(source), output_format=miniaudio.SampleFormat.SIGNED16,
                                       nchannels=1, sample_rate=rate)
     except Exception as error:  # noqa: BLE001 - an unknown format, a broken file
-        logger.info("recording not decoded kind=%s suffix=%s", type(error).__name__, path.suffix)
-        return None
-    samples = sound.samples[:MAX_SECONDS * rate]
-    loudest = max((abs(s) for s in samples), default=0)
-    if loudest:
-        gain = min(MAX_GAIN, LOUDEST * 32767 / loudest)
-        if gain > 1.05:
-            samples = array.array("h", (max(-32768, min(32767, int(s * gain))) for s in samples))
-    return samples.tobytes()
-
-
-def can_play(path: Path) -> bool:
-    return decode(path, 8000) is not None
-
-
-def make(narrator, source: Path, number: int, count: int, text: str) -> bool:
-    """The .wav of a screen: "Nagranie 1 z 4." and the recording; False - not
-    playable (the narrator is off, a format that cannot be played)."""
-    if narrator is None:
+        logger.info("recording not decoded kind=%s suffix=%s", type(error).__name__, source.suffix)
         return False
-    path = narrator.cache / f"{voice.key(text)}.wav"
-    again = narrator.cache / f"{voice.key(text + AGAIN_MARK)}.wav"
-    if path.exists() and again.exists():
-        return True
-    try:
-        label = narrator.recording(LABEL.format(number, count))
-        with wave.open(str(label), "rb") as wav:
-            rate, width, channels = wav.getframerate(), wav.getsampwidth(), wav.getnchannels()
-            spoken = wav.readframes(wav.getnframes())
-    except Exception as error:  # noqa: BLE001 - Piper failed: AP reads the screen itself
-        logger.warning("recording label failed kind=%s", type(error).__name__)
-        return False
-    if width != 2 or channels != 1:
-        return False
-    samples = decode(source, rate)
-    if samples is None:
-        return False
-    for target in (path, again):  # "Posłuchaj jeszcze raz" - another screen text, the same sound
-        partial = target.with_suffix(".part")
-        with wave.open(str(partial), "wb") as wav:
-            wav.setnchannels(1)
-            wav.setsampwidth(2)
-            wav.setframerate(rate)
-            wav.writeframes(spoken + bytes(2 * int(rate * GAP_SECONDS)) + samples)
-        partial.replace(target)
+    partial = target.with_suffix(".part")
+    partial.write_bytes(sound.samples[:MAX_SECONDS * rate].tobytes())
+    partial.replace(target)
     return True
+
+
+def label_sound(narrator, number: int, count: int):
+    """(rate, frames) of "Nagranie 1 z 4." in the narrator's voice; None - Piper failed."""
+    try:
+        with wave.open(str(narrator.recording(LABEL.format(number, count))), "rb") as wav:
+            if wav.getsampwidth() != 2 or wav.getnchannels() != 1:
+                return None
+            return wav.getframerate(), wav.readframes(wav.getnframes())
+    except Exception as error:  # noqa: BLE001 - AP reads the screen itself then
+        logger.warning("recording label failed kind=%s", type(error).__name__)
+        return None
+
+
+def prepare(narrator, folder: Path, message: dict, recordings: list[dict], when: str) -> list[dict]:
+    """The recordings of a message made playable: "gotowe" True with "tekst" (the
+    screen), False - cannot be played. Piper failed - the same list back, to
+    try again later (all of them or none: the numbers are of the playable ones)."""
+    first = label_sound(narrator, 1, 1)
+    if first is None:
+        return recordings
+    rate = first[0]
+    found = [{**r, "gotowe": None if convert(folder / r["plik"], rate) else False} for r in recordings]
+    playable = [r for r in found if r["gotowe"] is None]
+    labels = [label_sound(narrator, n, len(playable)) for n in range(1, len(playable) + 1)]
+    if None in labels:
+        return recordings
+    for n, (r, label) in enumerate(zip(playable, labels), start=1):
+        text = base = screen_text(message, n, len(playable), r["nazwa"], when)
+        # One of a kind: another mail from the same person, the same minute and name
+        extra = 1
+        while (narrator.cache / f"{voice.key(text)}.wav").exists():
+            extra += 1
+            text = f"{base} ({extra})"
+        samples = (folder / (r["plik"] + CONVERTED)).read_bytes()
+        for target in (text, text + AGAIN_MARK):  # "Posłuchaj jeszcze raz" - another text, the same sound
+            path = narrator.cache / f"{voice.key(target)}.wav"
+            partial = path.with_suffix(".part")
+            with wave.open(str(partial), "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(rate)
+                wav.writeframes(label[1] + bytes(2 * int(rate * GAP_SECONDS)) + samples)
+            partial.replace(path)
+        r.update(gotowe=True, tekst=text)
+    return found

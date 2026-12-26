@@ -1585,6 +1585,35 @@ class RecordingsTest(unittest.TestCase):
         self.assertEqual(message["nagrania"], [])
         self.assertIn("Są załączniki: 1 plik", self.kompan.mailbox.start("nowe")["tekst"])
 
+    def test_in_a_conversation_of_many_people_only_told(self):
+        from kompan.skrzynka import thread_pages
+
+        message = self.receive(with_recordings(("glos.wav", "audio", "wav", wav_bytes())))
+        screens = "\n".join(thread_pages("Głosy", ["Jurek", "Mama"], [message], []))
+        self.assertIn("Są załączniki: 1 plik, których nie pokażę.", screens)
+        self.assertNotIn("posłuchasz", screens)
+
+    def test_piper_failing_is_tried_again(self):
+        good = self.narrator.recording
+
+        def broken(text):
+            raise RuntimeError("piper")
+
+        self.narrator.recording = broken
+        message = self.receive(with_recordings(("glos.wav", "audio", "wav", wav_bytes())))
+        self.assertNotIn("gotowe", message["nagrania"][0])  # not given up
+        self.narrator.recording = good
+        self.receive(mail(subject="Inny", body="Coś innego."))  # the next mail: tried again
+        self.assertTrue(self.kompan.correspondence.get(message["id"])["nagrania"][0]["gotowe"])
+
+    def test_two_mails_alike_have_their_own_recordings(self):
+        raw = with_recordings(("glos.wav", "audio", "wav", wav_bytes()))
+        first = self.receive(raw)
+        second = self.receive(raw.replace(b"Message-ID: <", b"Message-ID: <2"))
+        texts_ = [m["nagrania"][0]["tekst"] for m in (first, second)]
+        self.assertNotEqual(*texts_)
+        self.assertTrue(texts_[1].endswith(" (2)"))
+
     def test_in_the_conversation_too(self):
         self.kompan, _ = make(said("Jak minął dzień?", "Dobrze", "Źle"),
                               said("A co jutro?", "Nic", "Spacer", mail=True),
