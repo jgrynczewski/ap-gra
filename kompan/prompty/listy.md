@@ -72,7 +72,7 @@ Wysyła system i tylko wtedy, gdy ta osoba zatwierdzi treść. Ty niczego nie wy
 W nawiasie na początku wiadomości jest aktualny dzień i godzina. Korzystaj z nich naturalnie, ale nie komentuj ich bez powodu.
 
 - „Wybór: ...” Odpowiedź tej osoby na Twoją ostatnią wypowiedź.
-- „Twoje notatki (pole zapamietaj): ...” Na końcu ostatniej wiadomości: co wiesz o tej osobie. To nie jest jej wypowiedź. Przy pisaniu listu notatek nie dopisujesz.
+- „Twoje notatki (pole zapamietaj): ...” W pierwszej wiadomości: co wiesz o tej osobie; „(Zmiany w Twoich notatkach: ...)” przy wyborze - co się od tego czasu zmieniło. To nie jest jej wypowiedź. Przy pisaniu listu notatek nie dopisujesz.
 - „Popraw: ...” Twoja ostatnia odpowiedź łamie zasady; odpowiedz jeszcze raz, poprawnie.
 - „Popraw wiadomość.” Ta osoba chce zmienić treść zaproponowanego listu. Zapytaj, co jest nie tak, i daj odpowiedzi do wyboru. Gdy już wiesz, zaproponuj poprawiony list w polu "przekaz"; adresat zostaje ten sam.
 - „(Na dziś zostało jeszcze około N odpowiedzi.)” Kończy się dzienny limit. Powiedz o tym raz, krótko, i zaproponuj dokończenie listu albo jego odłożenie.

@@ -50,6 +50,8 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+REJECTED_KEY = "odrzucone:"  # Notes.lines(): what the user said is not true
+
 class Notes:
     def __init__(self, data: Path, now: Callable[[], datetime] = _now):
         self.path = data / "notatki.json"
@@ -105,24 +107,35 @@ class Notes:
             after = data["przeglad_po"]
             return waiting >= REVIEW_AT and (after is None or self.now() >= datetime.fromisoformat(after))
 
-    def for_ai(self) -> str:
-        """One line a note: the day it was saved (it may be old), the text and
-        the id (the AI gives it in "nieaktualne"). Older notes have no day."""
+    def lines(self) -> dict[str, str]:
+        """What the AI is told, a line an item: {key: line}. A note - one line
+        with the day it was saved (it may be old), the text and the id (the AI
+        gives it in "nieaktualne"; older notes have no day); what the user said
+        is not true - under the key "odrzucone:<text>". Compared between answers,
+        so a conversation hears only what changed (Conversation._told)."""
         with self._lock:
             data = self._load()
-        lines = []
+        lines = {}
         for e in data["wpisy"]:
             if POEM_LOG.search(e["tekst"]):
                 continue
             saved = day(e.get("czas", ""))
-            lines.append(f"- {saved + ': ' if saved else ''}{e['tekst']}"
-                         + (" (przypuszczenie)" if e["skad"] == GUESS and not e["potwierdzony"] else "")
-                         + (" (zostaje - nie proponuj usunięcia)" if e.get("zostawiona") else "")
-                         + f" [id: {e['id']}]")
-        text = "\n".join(lines) or "Jeszcze nic."
-        if data["odrzucone"]:
-            text += ("\n\nUżytkownik powiedział, że to nieprawda (nie zapisuj tego ponownie):\n"
-                     + "\n".join(f"- {t}" for t in data["odrzucone"]))
+            lines[e["id"]] = (f"- {saved + ': ' if saved else ''}{e['tekst']}"
+                              + (" (przypuszczenie)" if e["skad"] == GUESS and not e["potwierdzony"] else "")
+                              + (" (zostaje - nie proponuj usunięcia)" if e.get("zostawiona") else "")
+                              + f" [id: {e['id']}]")
+        for text in data["odrzucone"]:
+            lines[REJECTED_KEY + text] = f"- {text}"
+        return lines
+
+    def for_ai(self, lines: dict[str, str] | None = None) -> str:
+        """All of them as one text (lines - as told before, else now)."""
+        lines = self.lines() if lines is None else lines
+        notes = [line for key, line in lines.items() if not key.startswith(REJECTED_KEY)]
+        rejected = [line for key, line in lines.items() if key.startswith(REJECTED_KEY)]
+        text = "\n".join(notes) or "Jeszcze nic."
+        if rejected:
+            text += "\n\nUżytkownik powiedział, że to nieprawda (nie zapisuj tego ponownie):\n" + "\n".join(rejected)
         return text
 
     # --- changes ----------------------------------------------------------

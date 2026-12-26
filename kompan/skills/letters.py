@@ -355,8 +355,9 @@ class LetterSession(Conversation):
     # --- what differs from a conversation -----------------------------------
 
     def _ask_ai(self, messages: list[dict], cancelled: Callable[[], bool] | None) -> dict:
-        answer = self._ai().ask(self.log, LETTERS, self.kompan.system(PROMPT),
-                                self.kompan.with_notes(messages, mail=False), LETTER_SCHEMA, cancelled=cancelled)
+        # The notes are in the first message (Conversation._messages), no state of the mail here
+        answer = self._ai().ask(self.log, LETTERS, self.kompan.system(PROMPT, known=self.told["known"]),
+                                messages, LETTER_SCHEMA, cancelled=cancelled)
         return {**answer, **NOTHING_ELSE}
 
     def _problems(self, answer: dict, search: bool, listed: bool) -> list[str]:
