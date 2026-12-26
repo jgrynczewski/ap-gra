@@ -1,0 +1,3 @@
+# Kompan: recordings sent in mails (kompan/zalaczniki.py) - mp3, ogg, flac, wav to .wav
+# A separate file: a new package must not install all the others again (slow update, #141)
+miniaudio==1.73

@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from engine.screen import MAX_LINES, PARAGRAPH_GAP
 
+from . import zalaczniki
 from .poczta import (CLOSED, FROM, NEW, WAITING, Correspondence, attachments_text, bounce_news, group_news,
                      mail_lines, names_and, parts, readable, writer)
 
@@ -46,13 +47,17 @@ BOUNCE_TEXT = " Ta wiadomość: „{1}”"
 NOT_DELIVERED = " Nie doszła: {}"
 READ = "Przeczytaj"
 MAX_OPTIONS = 4
+# Recordings in a mail (zalaczniki.py): one screen each, then the usual end of the message
+NEXT_RECORDING, LISTEN_AGAIN = "Następne nagranie", "Posłuchaj jeszcze raz"
+RECORDINGS_END = "To wszystkie nagrania od: {}."
 
 # Fixed texts recorded at the start of the service (rozmowa.INTERFACE)
 TEXTS = {"dalej_poczta": NEXT, "odpowiedz": REPLY, "jeszcze_raz": AGAIN, "pozniej": LATER,
          "nie_odpowiadam": NO_REPLY, "wczesniejsza": EARLIER, "odpisz": WRITE, "wystarczy_poczta": ENOUGH,
          "inne_tematy": MORE_TOPICS, "wiadomosci": PEOPLE_TEXT, "brak_wiadomosci": NOTHING,
          "wszystkie_przeczytane": ALL_READ, "przeczytaj": READ, "wiadomosci_przycisk": MAIL_BUTTON,
-         "popros_o_przekazanie": FORWARD}
+         "popros_o_przekazanie": FORWARD, "nastepne_nagranie": NEXT_RECORDING,
+         "posluchaj_jeszcze_raz": LISTEN_AGAIN}
 
 # Statuses of the mailbox view (AP)
 POCZTA, KONIEC, ROZMOWA = "poczta", "koniec", "rozmowa"
@@ -172,8 +177,10 @@ MAX_PARTS = 99  # for the room under the header: "99" is as long as a note gets
 MIN_FIRST_LINES = 2  # less room under the header: the header alone on the first screen
 
 
-def pages(message: dict, head: str | None = None) -> list[str]:
-    """The texts of all the screens of a message; head - instead of its header."""
+def pages(message: dict, head: str | None = None, recordings: bool = True) -> list[str]:
+    """The texts of all the screens of a message; head - instead of its header;
+    recordings - its recordings are on the next screens (not in a conversation
+    of many people: told as attachments)."""
     text = readable(message["tresc"])
     head = header(message) if head is None else head
     # The first part shares the screen with the header (counted with the longest note on parts)
@@ -192,9 +199,19 @@ def pages(message: dict, head: str | None = None) -> list[str]:
             first = head + (LONGER.format(count) if count > 1 else "")
             text = f"{first}\n\n{piece}" if piece else first
         if i == len(pieces) - 1 and message.get("zalaczniki"):
-            text += "\n\n" + attachments_text(message["zalaczniki"])
+            text += "\n\n" + attachments_text(message["zalaczniki"], len(playable(message)) if recordings else 0)
         texts.append(text)
     return texts
+
+
+def playable(message: dict) -> list[dict]:
+    """The recordings of a message that can be played (made when it came)."""
+    return [r for r in message.get("nagrania", []) if r.get("gotowe") is True and r.get("tekst")]
+
+
+def recording_screens(message: dict) -> list[str]:
+    """The texts of the screens with the recordings (their .wav - zalaczniki.prepare)."""
+    return [r["tekst"] for r in playable(message)]
 
 
 TOPIC_INTRO = "Rozmowa: {}. Piszą: {}."
@@ -222,7 +239,7 @@ def thread_pages(topic: str, names: list[str], messages: list[dict], history: li
         screens += parts("\n\n".join([f"{intro} {HISTORY_INTRO}", *said]))
     for i, message in enumerate(messages):
         head = short_header(message)
-        screens += pages(message, f"{intro} {head}" if i == 0 and not history else head)
+        screens += pages(message, f"{intro} {head}" if i == 0 and not history else head, recordings=False)
     return screens
 
 
@@ -247,11 +264,21 @@ class Reader:
         self.earlier = earlier
         self.screens = screens  # a conversation of many people: its screens (message - its last one)
         self.part = 0
+        self.again = False  # "Posłuchaj jeszcze raz": the same recording as another screen (AP plays it again)
 
     def screen(self) -> tuple[str, list[str]]:
         texts = self.screens or pages(self.message)
+        # Recordings (one message only): a screen each, then the end with the usual choices
+        recordings = [] if self.screens else recording_screens(self.message)
+        if recordings:
+            texts = [*texts, *recordings, RECORDINGS_END.format(writer(self.message))]
         self.part = min(self.part, len(texts) - 1)  # the conversation got shorter meanwhile
         text = texts[self.part]
+        first_recording = len(texts) - len(recordings) - 1
+        if recordings and first_recording <= self.part < len(texts) - 1:
+            again = text + zalaczniki.AGAIN_MARK if self.again else text
+            last = self.part == len(texts) - 2
+            return again, [LISTEN_AGAIN, NEXT] if last else [NEXT_RECORDING, LISTEN_AGAIN]
         if self.part < len(texts) - 1:
             return text, [NEXT]
         # From an address nobody reads (no-reply): no Odpowiedz - it would reach nobody;
@@ -266,11 +293,16 @@ class Reader:
     def choose(self, chosen: str) -> str | None:
         """Handles Dalej and Przeczytaj jeszcze raz; other choices are returned
         for the caller, None - nothing for the caller to do."""
-        if chosen == NEXT:
+        if chosen in (NEXT, NEXT_RECORDING):
             self.part += 1
+            self.again = False
+            return None
+        if chosen == LISTEN_AGAIN:
+            self.again = not self.again
             return None
         if chosen == AGAIN:
             self.part = 0
+            self.again = False
             return None
         return chosen
 

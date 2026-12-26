@@ -89,7 +89,14 @@ def record_interface(narrator) -> None:
 async def lifespan(app: FastAPI):
     narrator = app.state.kompan.narrator
     if narrator is not None:
-        threading.Thread(target=record_interface, args=(narrator,), daemon=True).start()
+        def record_all() -> None:
+            record_interface(narrator)
+            try:  # recordings from mails that waited for Piper (zalaczniki.py)
+                app.state.kompan.retry_recordings()
+            except Exception as error:  # noqa: BLE001
+                log.warning("mail recordings retry failed kind=%s", type(error).__name__)
+
+        threading.Thread(target=record_all, daemon=True).start()
     # Messages that failed (no internet) are sent again every few minutes
     threading.Thread(target=app.state.kompan.outbox.retry_forever, daemon=True).start()
     # New mails: the mailbox every minute

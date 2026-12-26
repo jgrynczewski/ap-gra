@@ -50,6 +50,8 @@ from zoneinfo import ZoneInfo
 from engine.log import Log
 from engine.screen import LINE_CHARS, MAX_LINES, text_lines
 
+from . import zalaczniki
+
 logger = logging.getLogger("kompan.poczta")
 
 IMAP_HOST, IMAP_PORT, IMAP_TIMEOUT = "imap.gmail.com", 993, 30
@@ -520,13 +522,15 @@ def parse(raw: bytes) -> dict:
     """The parts of a mail that matter here."""
     mail = email.message_from_bytes(raw, policy=email.policy.default)
     name, address = parseaddr(str(mail.get("From", "")))
-    body, html, attachments = None, None, []
+    body, html, attachments, recordings = None, None, [], []
     for part in mail.walk():
         if part.is_multipart() or part.get_content_type() in ("message/delivery-status", "text/rfc822-headers"):
             continue
         disposition = part.get_content_disposition()
         if disposition == "attachment" or (disposition == "inline" and part.get_filename()):
             attachments.append({"nazwa": part.get_filename() or "", "typ": part.get_content_type()})
+            if zalaczniki.is_recording(part.get_filename() or "", part.get_content_type()):
+                recordings.append({"nazwa": part.get_filename() or "nagranie", "dane": part.get_payload(decode=True)})
             continue
         kind = part.get_content_type()
         if kind == "text/plain" and body is None:
@@ -554,7 +558,7 @@ def parse(raw: bytes) -> dict:
     return {"adres": address.lower(), "nazwa": name, "temat_maila": str(mail.get("Subject", "")),
             "message_id": str(mail.get("Message-ID", "")).strip(),
             "odnosniki": re.findall(r"<[^>]+>", references), "czas": when, "tresc": text,
-            "zalaczniki": attachments, "potwierdzony": sender_confirmed(mail, address), "inni": others,
+            "zalaczniki": attachments, "nagrania": recordings, "potwierdzony": sender_confirmed(mail, address), "inni": others,
             "historia": history,
             "automat": automatic(mail) or no_reply(address), "bez_odpowiedzi": no_reply(address),
             "zwrot": bounce(mail, address, re.findall(r"<[^>]+>", references)),
@@ -603,16 +607,25 @@ def group_news(topic: str, names: list[str], count: int) -> str:
     return f"Rozmowa: {topic}. Piszą: {names_and(names)}. Nowe wiadomości: {count}."
 
 
-def attachments_text(attachments: list[dict]) -> str:
+def attachments_text(attachments: list[dict], playable: int = 0) -> str:
+    """playable - recordings on the next screens (zalaczniki.py), the rest is not shown."""
     if not attachments:
         return ""
+    recordings = "" if not playable else (
+        "Jest nagranie, posłuchasz go na następnym ekranie." if playable == 1
+        else f"Są nagrania ({playable}), posłuchasz ich na następnych ekranach.")
+    playable = min(playable, len(attachments))
+    if playable == len(attachments):
+        return recordings
     photos = sum(a["typ"].startswith("image/") for a in attachments)
-    others = len(attachments) - photos
+    others = len(attachments) - photos - playable
     said = []
     if photos:
         said.append("1 zdjęcie" if photos == 1 else f"{photos} zdjęcia" if photos < 5 else f"{photos} zdjęć")
     if others:
         said.append("1 plik" if others == 1 else f"{others} pliki" if others < 5 else f"{others} plików")
+    if recordings:
+        return f"{recordings} Są też załączniki: {' i '.join(said)}, których nie pokażę."
     return f"Są załączniki: {' i '.join(said)}, których nie pokażę."
 
 
@@ -750,6 +763,10 @@ class Correspondence:
                        # The name from the From header: a quote without an address names the
                        # writer this way ("Anna Kowalska"), not as on the list ("Mama")
                        "from_name": mail["nazwa"]}
+            if mail["nagrania"]:
+                # Recordings to listen to (zalaczniki.py); made playable with the screens
+                message["nagrania"] = zalaczniki.save(self.dir.parent / "zalaczniki" / message["id"],
+                                                      mail["nagrania"])
             if parent and parent["kierunek"] == TO:
                 # What the user wrote, to remind it before the reply (the screens are recorded now)
                 message["odpowiedz_na"] = {"czas": parent["czas"], "tresc": parent["tresc"]}
