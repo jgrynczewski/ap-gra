@@ -17,7 +17,7 @@ from kompan.poczta import (CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAI
                            attachments_text, html_text, mail_lines, no_reply, parse, parts, quote_history,
                            sender_confirmed, strip_quotes, title_of)
 from kompan.rozmowa import (CZYTANIE, LETTER_LATER, NEXT as GO_ON, NOBODY, PRZEKAZ, PYTANIE, SEND,  # noqa: E402
-                            THATS_ALL, YES, ZMIEN_TEMAT, asks_for_mail)
+                            THATS_ALL, YES, ZMIEN_TEMAT, asks_for_mail, mail_refusal)
 from kompan.skills.letters import (END, LETTER_GO_ON, NEW_LETTER, QUESTION, REQUEST,  # noqa: E402
                                    SOMEONE_ELSE, WHO_ASK, LetterSession)
 from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, FORWARD, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
@@ -1413,6 +1413,31 @@ class MailFirstTest(unittest.TestCase):
                                 ("Piotra", "Piotr")):
             self.assertEqual(asks_for_mail(f"Przeczytajmy wiadomość od {said_name}", "Co teraz?", names), (True, name))
         self.assertFalse(asks_for_mail("Przeczytajmy wiadomość od Piotrowskiego", "Co teraz?", names)[0])
+
+    def test_why_not_recognised(self):
+        names = ["Tomek", "Tomek Nowak", "Adam"]
+        for option, question, expected in [
+                ("Przeczytajmy wiadomość od Tomka później", "Co robimy?", ("deferred", 0)),
+                ("Pokaż wiadomość do Adama", "Co robimy?", ("letter_to", 0)),
+                ("Przeczytaj wiadomość jeszcze raz", "Wiadomość do Tomka jest gotowa.", ("letter_to", 0)),
+                ("Przeczytajmy wiadomość od Zenka", "Co robimy?", ("sender", 0)),
+                ("Przeczytajmy wiadomość od Tomka", "Co robimy?", ("sender", 2)),
+                ("Zobaczmy, co dalej", "Wiadomość czeka.", ("words", 0))]:
+            self.assertFalse(asks_for_mail(option, question, names)[0], option)
+            self.assertEqual(mail_refusal(option, question, names), expected, option)
+
+    def test_only_a_real_problem_warns(self):
+        for option, level, reason in (("Przeczytajmy wiadomość od Zenka", "WARNING", "reason=sender hits=0"),
+                                      ("Przeczytajmy wiadomość od Mamy później", "DEBUG", "reason=deferred")):
+            kompan, _, _ = setup(said("Co robimy?", option, "Nic"), said("I co dalej?", "Spacer", "Nic"))
+            kompan.correspondence.receive(mail())
+            conversation = kompan.new()
+            with self.assertLogs("kompan.rozmowa", "DEBUG") as logs:
+                conversation.answer(1)
+            found = [r for r in logs.records if "open mail not recognised" in r.getMessage()]
+            self.assertEqual([r.levelname for r in found], [level], option)
+            self.assertIn(reason, found[0].getMessage())
+            self.assertNotIn(option, found[0].getMessage())
 
     def test_a_message_answered_in_part_still_waits(self):
         first = letter(("Odpisać tak?", "Przyjdę w niedzielę.", ["Mama"]), unanswered=["Co ugotować?"])

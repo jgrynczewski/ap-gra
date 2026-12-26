@@ -523,6 +523,23 @@ def asks_for_mail(option: str, question: str, names: list[str]) -> tuple[bool, s
     return False, ""
 
 
+def mail_refusal(option: str, question: str, names: list[str]) -> tuple[str, int]:
+    """Why asks_for_mail said no to an answer that looks like reading a message,
+    without its text: "deferred" / "letter_to" - on purpose (later, a letter to
+    someone); "sender" - "od ..." did not name exactly one sender (hits - how
+    many it named); "words" - nothing says which message."""
+    if NOT_OPEN_MAIL.search(option):
+        return "deferred", 0
+    if LETTER_TO.search(option):
+        return "letter_to", 0
+    _, said_from, sender = option.partition(" od ")
+    if said_from:
+        return "sender", len(named_in(sender, names, sender_forms))
+    if LETTER_TO.search(question):
+        return "letter_to", 0
+    return "words", 0
+
+
 def shown_options(answer: dict) -> list[str]:
     """The AI's answers to choose, the proposal to look something up, the
     proposal to go on in another skill and, last, the whole list of people;
@@ -1834,12 +1851,16 @@ class Conversation:
         """The received message the chosen answer asks to read; None - it is not
         about reading one (or there is none), the choice goes to the AI."""
         received = self.kompan.correspondence.received()  # the oldest first
-        asked, sender = asks_for_mail(option, question, list(dict.fromkeys(writer(m) for m in received)))
+        names = list(dict.fromkeys(writer(m) for m in received))
+        asked, sender = asks_for_mail(option, question, names)
         if not asked:
             if OPEN_MAIL.search(option) and (MAIL_WORD.search(option) or MAIL_WORD.search(question)):
-                # Looks like "read the message" but no message was recognised (without the choice itself)
-                logger.warning("open mail not recognised id=%s chars=%s received=%s", self.id, len(option),
-                               len(received))
+                # Looks like "read the message" but no message was recognised (without the choice itself);
+                # "later" or a letter to someone is on purpose - not a warning
+                reason, hits = mail_refusal(option, question, names)
+                level = logging.DEBUG if reason in ("deferred", "letter_to") else logging.WARNING
+                logger.log(level, "open mail not recognised id=%s reason=%s hits=%s chars=%s received=%s",
+                           self.id, reason, hits, len(option), len(received))
             return None
         if " od " in option:
             received = [m for m in received if writer(m) == sender]
