@@ -115,7 +115,9 @@ def prepare(narrator, folder: Path, message: dict, recordings: list[dict], when:
     rate = first[0]
     found = [{**r, "gotowe": None if convert(folder / r["plik"], rate) else False} for r in recordings]
     playable = [r for r in found if r["gotowe"] is None]
-    labels = [label_sound(narrator, n, len(playable), r["nazwa"]) for n, r in enumerate(playable, start=1)]
+    # A name Piper cannot say (emoji): the label without it, the recording still plays
+    labels = [label_sound(narrator, n, len(playable), r["nazwa"]) or label_sound(narrator, n, len(playable))
+              for n, r in enumerate(playable, start=1)]
     if None in labels:
         return recordings
     for n, (r, label) in enumerate(zip(playable, labels), start=1):

@@ -1607,6 +1607,19 @@ class RecordingsTest(unittest.TestCase):
         self.receive(mail(subject="Inny", body="Coś innego."))  # the next mail: tried again
         self.assertTrue(self.kompan.correspondence.get(message["id"])["nagrania"][0]["gotowe"])
 
+    def test_a_name_piper_cannot_say_leaves_it_out(self):
+        good = self.narrator.recording
+
+        def picky(text):
+            if "dziwna" in text:
+                raise RuntimeError("piper")
+            return good(text)
+
+        self.narrator.recording = picky
+        message = self.receive(with_recordings(("dziwna.wav", "audio", "wav", wav_bytes())))
+        self.assertTrue(message["nagrania"][0]["gotowe"])
+        self.assertIn("Nagranie 1 z 1.", self.narrator.texts)
+
     def test_two_mails_alike_have_their_own_recordings(self):
         raw = with_recordings(("glos.wav", "audio", "wav", wav_bytes()))
         first = self.receive(raw)
