@@ -16,7 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kompan.poczta import (CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAITING, Checker, Inbox,  # noqa: E402
                            attachments_text, html_text, mail_lines, no_reply, parse, parts, quote_history,
                            sender_confirmed, strip_quotes, title_of)
-from kompan.rozmowa import CZYTANIE, PRZEKAZ, PYTANIE, SEND, YES, asks_for_mail, mail_refusal  # noqa: E402
+from kompan.rozmowa import (CZYTANIE, LETTER_LATER, NEXT as GO_ON, NOBODY, PRZEKAZ, PYTANIE, SEND,  # noqa: E402
+                            THATS_ALL, YES, ZMIEN_TEMAT, asks_for_mail, mail_refusal)
+from kompan.skills.letters import (END, LETTER_GO_ON, NEW_LETTER, QUESTION, REQUEST,  # noqa: E402
+                                   SOMEONE_ELSE, WHO_ASK, LetterSession)
 from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, FORWARD, KONIEC, LATER, NEXT, NO_REPLY,  # noqa: E402
                              POCZTA, REPLY, ROZMOWA, WRITE, announcement, entry_news, names_short, pages,
                              postponed_news, reminder)
@@ -68,6 +71,41 @@ def setup(*answers):
     mailbox = Mailbox()
     kompan, client = make(*answers, data=data, send=mailbox)
     return kompan, client, mailbox
+
+
+SHOW = "To wszystko, pokaż list"
+
+
+def letter(message, title="List", unanswered=()):
+    """What the AI of Listy says to get to a letter (ablelab-plany #145: replies
+    are written in Listy): the summary, "Dopisujemy coś jeszcze?", the letter."""
+    proposed = said("Dobrze.", "Dalej", "Koniec", letter=True, title=title, message=message)
+    proposed["przekaz"]["unanswered"] = list(unanswered)
+    return [said("Czyli list taki, jak ustaliliśmy, tak?", summary=True, letter=True, title=title),
+            said("Dopisujemy coś jeszcze?", SHOW, "Coś od siebie", letter=True, title=title), proposed]
+
+
+def choose(session, text):
+    """Choose the button with this text."""
+    view = session.view()
+    buttons = view["opcje"] + view["stale"]
+    session.answer(next(b["numer"] for b in buttons if b["tekst"] == text))
+    return session.view()
+
+
+def to_confirmation(session, *stages):
+    """The stages of Listy (by default Tak: who it is for), Tak under the
+    summary, "To wszystko, pokaż list": the letter to confirm."""
+    for text in stages or (YES,):
+        choose(session, text)
+    choose(session, YES)
+    return choose(session, SHOW)
+
+
+def opening(client, call=0):
+    """The first message to the AI in this call."""
+    first = client.calls[call]["messages"][0]["content"]
+    return first if isinstance(first, str) else first[0]["text"]
 
 
 class ReadingTest(unittest.TestCase):
@@ -255,25 +293,21 @@ class CorrespondenceTest(unittest.TestCase):
         self.assertFalse(any(e["rodzaj"] == "mail_odrzucony" for e in log))
 
     def test_a_reply_to_a_stranger(self):
-        kompan, _, mailbox = setup(said("Co odpowiesz?", "Przyjdę", "Nie"),
-                                   said("Dobrze.", "OK", "Dalej",
-                                        message=("Odpisać?", "Przyjdę na koncert.", [], "Dzień dobry,")))
+        kompan, _, mailbox = setup(*letter(("Odpisać?", "Przyjdę na koncert.", ["Jan Kowalski"], "Dzień dobry,")))
         kompan.correspondence.receive(mail(sender="jan@example.com", name="Jan Kowalski", subject="Koncert"))
         kompan.mailbox.start("nowe")
         kompan.mailbox.answer(1)  # Odpowiedz
-        conversation = kompan.get(kompan.mailbox.view()["rozmowa"])
-        conversation.answer(1)
-        self.assertTrue(conversation.view()["tekst"].startswith("Do: Jan Kowalski.\n"))
-        conversation.answer(1)  # Wyślij
+        session = kompan.session(kompan.mailbox.view()["rozmowa"])
+        self.assertTrue(to_confirmation(session)["tekst"].startswith("Do: Jan Kowalski.\n"))
+        choose(session, SEND)
         self.assertEqual(mailbox.mails[0][:2], ("jan@example.com", "Re: Koncert"))
 
     def test_a_reply_to_a_sent_message_joins_its_topic(self):
-        kompan, _, mailbox = setup(said("Coś jeszcze?", "Tak", "Nie", title="Leki",
-                                        message=("Przekazać?", "Radek dostaje leki za późno.", ["Mama"], "", "Leki")))
-        conversation = kompan.new()
-        conversation.answer(1)  # Mama
-        conversation.answer(3)  # To wszystko
-        conversation.answer(1)  # Wyślij
+        kompan, _, mailbox = setup(*letter(("Przekazać?", "Radek dostaje leki za późno.", ["Mama"], "", "Leki"),
+                                           title="Leki"))
+        session = kompan.letters.start({"people": ["Mama"], "topic": QUESTION})
+        to_confirmation(session, YES, YES)  # Do: Mama, Sprawa: Pytanie
+        choose(session, SEND)
         sent_id = mailbox.headers[0]["Message-ID"]
         [ours] = kompan.correspondence.topics("Mama")
         self.assertEqual(ours["temat"], "Leki")
@@ -862,21 +896,24 @@ class MailboxTest(unittest.TestCase):
 class ReplyTest(unittest.TestCase):
     def test_reply_from_the_mailbox(self):
         answer = ("Odpisać tak?", "Przyjdę w niedzielę.", ["Mama"], "Cześć Mamo,")
-        kompan, client, mailbox = setup(said("Co odpowiesz?", "Przyjdę", "Nie dam rady"),
-                                        said("Dobrze.", "OK", "Dalej", message=answer))
+        kompan, client, mailbox = setup(*letter(answer))
         message = kompan.correspondence.receive(mail())
         kompan.mailbox.start("nowe")
-        view = kompan.mailbox.answer(1)  # Odpowiedz
-        conversation = kompan.get(kompan.mailbox.view()["rozmowa"])
-        opening = client.calls[0]["messages"][0]["content"][0]["text"]
-        self.assertIn("chce odpowiedzieć na wiadomość. Pisze Mama, temat: Obiad", opening)
-        self.assertIn("«Przyjdziesz w niedzielę?»", opening)
-        self.assertIn("jeszcze nie pisała w tym temacie: odpowiedź zaczyna się od powitania", opening)
-        conversation.answer(1)
-        view = conversation.view()
+        view = kompan.mailbox.answer(1)  # Odpowiedz: the skill Listy, not a conversation
+        session = kompan.session(kompan.mailbox.view()["rozmowa"])
+        self.assertIsInstance(session, LetterSession)
+        self.assertEqual(session.view()["tekst"], "Do: Mama.\n\nZgadza się?")
+        choose(session, YES)  # a reply: no stage "what about"
+        first = opening(client)
+        self.assertIn("Sprawa: Odpowiedź na wiadomość", first)
+        self.assertIn("chce odpowiedzieć na wiadomość. Pisze Mama, temat: Obiad", first)
+        self.assertIn("«Przyjdziesz w niedzielę?»", first)
+        self.assertIn("jeszcze nie pisała w tym temacie: odpowiedź zaczyna się od powitania", first)
+        choose(session, YES)  # the summary
+        view = choose(session, SHOW)
         self.assertEqual(view["status"], PRZEKAZ)
-        self.assertTrue(view["tekst"].startswith("Do: Mama.\n"))  # no choosing people
-        conversation.answer(1)  # Wyślij
+        self.assertTrue(view["tekst"].startswith("Do: Mama.\n"))
+        choose(session, SEND)
         to, subject, body = mailbox.mails[0]
         self.assertEqual((to, subject), ("mama@example.com", "Re: Obiad"))
         self.assertTrue(body.startswith("Cześć Mamo,\n\nPrzyjdę w niedzielę.\n\nRadek\n"), body)
@@ -887,93 +924,72 @@ class ReplyTest(unittest.TestCase):
         self.assertTrue(topic[0]["tresc"].startswith("Cześć Mamo,"))  # Radek sees what went
 
     def test_a_letter_to_someone_else_goes_to_that_person(self):
-        # Jurek asks to write to Mama: the letter goes to Mama as a new message, not to Jurek
+        # Jurek asks to write to Mama: Ktoś inny, Mama - a new message to Mama, not to Jurek
         answer = ("Wysłać mamie?", "Podasz mi adres cioci?", ["Mama"], "Cześć Mamo,", "Adres cioci")
-        kompan, _, mailbox = setup(said("Co odpowiesz?", "Napiszę do mamy", "Nic"),
-                                   said("Dobrze.", "OK", "Dalej", message=answer))
-        kompan.correspondence.receive(mail(sender="jurek@example.com", subject="Słowa dla cioci",
-                                           body="Napisz do mamy o adres cioci."))
+        kompan, _, mailbox = setup(*letter(answer))
+        message = kompan.correspondence.receive(mail(sender="jurek@example.com", subject="Słowa dla cioci",
+                                                     body="Napisz do mamy o adres cioci."))
         kompan.mailbox.start("nowe")
         kompan.mailbox.answer(1)  # Odpowiedz
-        conversation = kompan.get(kompan.mailbox.view()["rozmowa"])
-        conversation.answer(1)
-        view = conversation.view()
-        self.assertEqual((view["status"], view["tekst"]), (PRZEKAZ, "Wysłać mamie?"))
-        self.assertEqual(texts(view["opcje"])[0], "Mama")  # the usual choice, Mama first
-        conversation.answer(1)  # Mama
-        options = texts(conversation.view()["opcje"])
-        conversation.answer(options.index("To wszystko") + 1)
-        view = conversation.view()
+        session = kompan.session(kompan.mailbox.view()["rozmowa"])
+        view = to_confirmation(session, SOMEONE_ELSE, "Mama", THATS_ALL, QUESTION)
         self.assertTrue(view["tekst"].startswith("Do: Mama.\n\nCześć Mamo,"), view["tekst"])
-        conversation.answer(texts(view["opcje"]).index(SEND) + 1)
+        choose(session, SEND)
         self.assertEqual([m[:2] for m in mailbox.mails], [("mama@example.com", "Adres cioci")])
         self.assertNotIn("In-Reply-To", mailbox.headers[0])
-        sent = [e for e in conversation.log.entries() if e["rodzaj"] == "wiadomosc_do_wysylki"][0]
-        self.assertEqual((sent["odpowiedz"], sent["dla_modelu"]), (False, ["Mama"]))
-        self.assertIsNotNone(conversation.reply_to)  # Jurek can still get an answer
+        sent = [e for e in session.log.entries() if e["rodzaj"] == "wiadomosc_do_wysylki"][0]
+        self.assertFalse(sent["odpowiedz"])
+        self.assertNotEqual(kompan.correspondence.get(message["id"])["stan"], CLOSED)  # Jurek still waits
 
     def test_a_letter_to_the_sender_stays_a_reply(self):
-        for names in (["Jurek"], []):
-            answer = ("Odpisać tak?", "Zapytam mamę.", names, "Cześć Jurku,")
-            kompan, _, mailbox = setup(said("Co odpowiesz?", "Zapytam", "Nic"),
-                                       said("Dobrze.", "OK", "Dalej", message=answer))
-            kompan.correspondence.receive(mail(sender="jurek@example.com", subject="Ciocia"))
-            kompan.mailbox.start("nowe")
-            kompan.mailbox.answer(1)  # Odpowiedz
-            conversation = kompan.get(kompan.mailbox.view()["rozmowa"])
-            conversation.answer(1)
-            self.assertTrue(conversation.view()["tekst"].startswith("Do: Jurek.\n"), names)
-            conversation.answer(1)  # Wyślij
-            self.assertEqual(mailbox.mails[0][:2], ("jurek@example.com", "Re: Ciocia"))
+        kompan, _, mailbox = setup(*letter(("Odpisać tak?", "Zapytam mamę.", ["Jurek"], "Cześć Jurku,")))
+        kompan.correspondence.receive(mail(sender="jurek@example.com", subject="Ciocia"))
+        kompan.mailbox.start("nowe")
+        kompan.mailbox.answer(1)  # Odpowiedz
+        session = kompan.session(kompan.mailbox.view()["rozmowa"])
+        self.assertTrue(to_confirmation(session)["tekst"].startswith("Do: Jurek.\n"))
+        choose(session, SEND)
+        self.assertEqual(mailbox.mails[0][:2], ("jurek@example.com", "Re: Ciocia"))
 
     def test_a_reply_put_away_stays_a_reply(self):
-        # Odpowiedz -> a letter part by part -> Zmień temat -> Odłóż list -> back to it next time
+        # Odpowiedz -> Listy -> Zmień temat -> Odłóż list -> NAPISZ LIST, Piszemy dalej
         part = said("Co napiszemy najpierw?", "Że przyjdę", "Że zadzwonię", title="Odpowiedź Mamie", letter=True)
         answer = ("Wysłać?", "Przyjdę w niedzielę.", ["Mama"], "Cześć Mamo,")
-        kompan, client, mailbox = setup(part, said("Dobrze. O czym teraz?", "Mecz", "Pogoda"),
-                                        {"streszczenie": "Odłożona odpowiedź Mamie."},
-                                        said("Wracamy do listu do Mamy?", "Tak", "Nie"),
-                                        said("Dobrze.", "OK", "Dalej", message=answer, letter=True))
+        kompan, client, mailbox = setup(part, *letter(answer))
         kompan.correspondence.receive(mail())
         kompan.mailbox.start("nowe")
         kompan.mailbox.answer(1)  # Odpowiedz
-        conversation = kompan.get(kompan.mailbox.view()["rozmowa"])
-        conversation.answer(len(conversation.view()["opcje"]) + 3)  # Zmień temat
-        conversation.answer(2)  # Odłóż list
-        self.assertIsNone(conversation.reply_to)  # a later message here is a new one
-        again = kompan.new()
-        opening = json.dumps(client.calls[-1]["messages"][0], ensure_ascii=False)
-        self.assertIn("To odpowiedź na wiadomość od: Mama, temat „Obiad”", opening)
-        again.answer(1)  # Tak
-        self.assertEqual((again.view()["status"], again.message["odpowiedz"]), (PRZEKAZ, True))
-        again.answer(texts(again.view()["opcje"]).index(SEND) + 1)
+        session = kompan.session(kompan.mailbox.view()["rozmowa"])
+        choose(session, YES)
+        choose(session, ZMIEN_TEMAT)
+        choose(session, LETTER_LATER)
+        self.assertEqual(session.status, END)
+        again = kompan.letters.start()  # NAPISZ LIST: the letter put away first
+        self.assertEqual(texts(again.view()["opcje"]), [LETTER_GO_ON, NEW_LETTER])
+        choose(again, LETTER_GO_ON)
+        choose(session, "Że przyjdę")
+        choose(session, YES)
+        view = choose(session, SHOW)
+        self.assertEqual((view["status"], session.message["odpowiedz"]), (PRZEKAZ, True))
+        choose(session, SEND)
         self.assertEqual(mailbox.mails[0][:2], ("mama@example.com", "Re: Obiad"))
 
     def test_never_back_to_a_machine(self):
         # A mail from mailer-daemon not taken for a bounce: the letter goes to the person chosen
-        for names in (["Jurek"], [], ["Mail Delivery Subsystem"]):
-            answer = ("Wysłać Jurkowi?", "Mój list nie doszedł.", names, "Cześć Jurku,", "List nie doszedł")
-            kompan, client, mailbox = setup(said("Co robimy?", "Dam znać Jurkowi", "Nic"),
-                                            said("Dobrze.", "OK", "Dalej", message=answer),
-                                            said("Dobrze.", "OK", "Dalej", message=answer[:2] + (["Jurek"],)
-                                                 + answer[3:]))
-            message = kompan.correspondence.receive(mail(sender="mailer-daemon@example.com", auth=None,
-                                                         name="Mail Delivery Subsystem", subject="Undelivered",
-                                                         body="Your message could not be delivered."))
-            conversation = kompan.reply(message)
-            conversation.answer(1)  # Dam znać Jurkowi
-            view = conversation.view()
-            self.assertEqual((view["status"], view["tekst"]), (PRZEKAZ, "Wysłać Jurkowi?"), names)
-            self.assertIn("Jurek", texts(view["opcje"]))  # chosen like a new message, never the machine
-            self.assertNotIn("Mail Delivery Subsystem", texts(view["opcje"]))
-            conversation.answer(texts(view["opcje"]).index("Jurek") + 1)
-            conversation.answer(texts(conversation.view()["opcje"]).index("To wszystko") + 1)
-            conversation.answer(texts(conversation.view()["opcje"]).index(SEND) + 1)
-            self.assertEqual([m[0] for m in mailbox.mails], ["jurek@example.com"])
-            self.assertNotIn("In-Reply-To", mailbox.headers[0])
-            if names == ["Mail Delivery Subsystem"]:  # the machine is not someone a letter can go to
-                self.assertIn("pole przekaz.dla: tylko osoby z listy",
-                              client.calls[2]["messages"][-1]["content"][0]["text"])
+        answer = ("Wysłać Jurkowi?", "Mój list nie doszedł.", ["Jurek"], "Cześć Jurku,", "List nie doszedł")
+        kompan, client, mailbox = setup(*letter(answer))
+        message = kompan.correspondence.receive(mail(sender="mailer-daemon@example.com", auth=None,
+                                                     name="Mail Delivery Subsystem", subject="Undelivered",
+                                                     body="Your message could not be delivered."))
+        session = kompan.reply(message)
+        view = session.view()
+        self.assertEqual(view["tekst"], WHO_ASK)  # chosen like a new message, never the machine
+        self.assertIn("Jurek", texts(view["opcje"]))
+        self.assertNotIn("Mail Delivery Subsystem", texts(view["opcje"]))
+        to_confirmation(session, "Jurek", THATS_ALL, QUESTION)
+        choose(session, SEND)
+        self.assertEqual([m[0] for m in mailbox.mails], ["jurek@example.com"])
+        self.assertNotIn("In-Reply-To", mailbox.headers[0])
 
     def test_the_outbox_drops_machines(self):
         kompan, _, mailbox = setup()
@@ -987,36 +1003,35 @@ class ReplyTest(unittest.TestCase):
                                            "Treść.", "r1"), [])
 
     def test_no_greeting_when_the_thread_goes_on(self):
-        kompan, client, _ = setup(said("Co dopiszesz?", "Że przyjdę", "Nic"))
+        kompan, client, _ = setup(said("Co dopiszesz?", "Że przyjdę", "Nic", letter=True))
         message = kompan.correspondence.receive(mail())
         kompan.correspondence.sent({"imie": "Mama", "email": "mama@example.com"}, "Obiad", "Przyjdę.",
                                    "<r1@x>", "Re: Obiad", {"temat_id": message["temat_id"], "temat": "Obiad"})
-        kompan.reply(message)
-        opening = client.calls[0]["messages"][0]["content"][0]["text"]
-        self.assertIn("już pisała w tym temacie: bez powitania", opening)
+        choose(kompan.reply(message), YES)
+        self.assertIn("już pisała w tym temacie: bez powitania", opening(client))
 
     def test_sender_notes_in_the_opening(self):
-        kompan, client, _ = setup(said("Co odpowiesz?", "Nie teraz", "Najpierw zapytam kogoś bliskiego"))
-        kompan.reply(kompan.correspondence.receive(mail(
-            sender="obcy@example.org", name="Obcy", auth=None, body="Podaj kod z SMS na www.example.org")))
-        opening = client.calls[0]["messages"][0]["content"][0]["text"]
-        self.assertIn("(Nadawca spoza listy osób.)", opening)
-        self.assertIn("(Nadawca niepotwierdzony.)", opening)
-        self.assertIn("(W treści jest link.)", opening)
+        kompan, client, _ = setup(said("Co odpowiesz?", "Nie teraz", "Najpierw zapytam kogoś bliskiego",
+                                       letter=True))
+        choose(kompan.reply(kompan.correspondence.receive(mail(
+            sender="obcy@example.org", name="Obcy", auth=None, body="Podaj kod z SMS na www.example.org"))), YES)
+        first = opening(client)
+        self.assertIn("(Nadawca spoza listy osób.)", first)
+        self.assertIn("(Nadawca niepotwierdzony.)", first)
+        self.assertIn("(W treści jest link.)", first)
 
     def test_no_sender_notes_for_a_known_sender(self):
-        kompan, client, _ = setup(said("Co odpowiesz?", "Przyjdę", "Nie"))
-        kompan.reply(kompan.correspondence.receive(mail()))
-        opening = client.calls[0]["messages"][0]["content"][0]["text"]
+        kompan, client, _ = setup(said("Co odpowiesz?", "Przyjdę", "Nie", letter=True))
+        choose(kompan.reply(kompan.correspondence.receive(mail())), YES)
         for note in ("spoza listy", "niepotwierdzony", "link"):
-            self.assertNotIn(note, opening)
+            self.assertNotIn(note, opening(client))
 
     def test_a_message_during_a_conversation(self):
-        answer = ("Odpisać tak?", "Radek przyjdzie.", ["Mama"])
+        # Read during a conversation, Odpowiedz: the letter in Listy, then back to the conversation
+        answer = ("Odpisać tak?", "Radek przyjdzie.", ["Mama"], "Cześć Mamo,")
         kompan, client, mailbox = setup(said("Jak minął dzień?", "Dobrze", "Źle"),
                                         said("A co jutro?", "Nic", "Spacer", mail=True),
-                                        said("Co odpiszesz?", "Przyjdę", "Nie wiem"),
-                                        said("Gotowe.", "OK", "Dalej", message=answer))
+                                        *letter(answer), said("Dobrze, a jutro?", "Kino", "Nic"))
         conversation = kompan.new()
         kompan.correspondence.receive(mail())
         conversation.answer(1)
@@ -1028,12 +1043,20 @@ class ReplyTest(unittest.TestCase):
         conversation.answer(1)  # Tak
         self.assertIn("Przyjdziesz", conversation.view()["tekst"])
         conversation.answer(1)  # Odpowiedz
-        self.assertIn("chce odpowiedzieć na wiadomość", client.calls[2]["messages"][-1]["content"][0]["text"])
-        conversation.answer(1)
-        self.assertTrue(conversation.view()["tekst"].startswith("Do: Mama.\n"))
-        options = texts(conversation.view()["opcje"])
-        conversation.answer(options.index(SEND) + 1)
+        session = conversation.active()
+        self.assertIsInstance(session, LetterSession)
+        self.assertEqual(len(client.calls), 2)  # the conversation's AI is not asked
+        choose(session, YES)  # Do: Mama
+        self.assertIn("chce odpowiedzieć na wiadomość", opening(client, 2))
+        choose(session, YES)
+        self.assertTrue(choose(session, SHOW)["tekst"].startswith("Do: Mama.\n"))
+        choose(session, SEND)
         self.assertEqual(mailbox.mails[0][1], "Re: Obiad")
+        view = choose(session, GO_ON)  # Dalej after the result: back in the conversation, where it stopped
+        self.assertEqual((view["id"], view["status"], view["tekst"]), (conversation.id, PYTANIE, "A co jutro?"))
+        self.assertIs(conversation.active(), conversation)
+        conversation.answer(2)
+        self.assertIn("(Wiadomość wysłana do: Mama.)", client.calls[-1]["messages"][-1]["content"][0]["text"])
 
     def test_review_never_hides_a_message(self):
         five = [{"tekst": f"Wpis {n}.", "skad": "uzytkownik"} for n in range(1, 6)]
@@ -1188,7 +1211,7 @@ class AskedMailTest(unittest.TestCase):
 
     def test_a_closed_message_opens_and_can_be_answered(self):
         kompan, client, _ = self.conversation("Przeczytajmy wiadomość od Mamy", "Nic",
-                                              then=[said("Co odpiszesz?", "Przyjdę", "Nie wiem")])
+                                              then=[said("Co odpiszesz?", "Przyjdę", "Nie wiem", letter=True)])
         message = kompan.correspondence.receive(mail())
         kompan.correspondence.update(message["id"], stan=CLOSED)
         conversation = kompan.new()
@@ -1196,7 +1219,8 @@ class AskedMailTest(unittest.TestCase):
         self.assertIn("Przyjdziesz", conversation.view()["tekst"])
         self.assertEqual(texts(conversation.view()["opcje"]), [WRITE, AGAIN, ENOUGH])
         conversation.answer(1)
-        self.assertIn("chce odpowiedzieć na wiadomość", client.calls[1]["messages"][-1]["content"][0]["text"])
+        choose(conversation.active(), YES)  # in Listy: Do: Mama
+        self.assertIn("chce odpowiedzieć na wiadomość", opening(client, 1))
 
     def test_enough_keeps_a_closed_message_closed(self):
         kompan, _, _ = self.conversation("Przeczytajmy wiadomość od Mamy", "Nic", then=[said("Dalej?", "Tak", "Nie")])
@@ -1272,72 +1296,63 @@ class EverybodyTest(unittest.TestCase):
         return kompan, client, mailbox, conversation, message
 
     def test_reply_to_everybody(self):
-        answer = ("Odpisać?", "Przyjdę w niedzielę.", ["Mama"], "Cześć Mamo,")
-        kompan, client, mailbox, conversation, message = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
-        self.assertIn("(Wiadomość dostali też: Jurek, Piotr Nowak.)", client.calls[0]["messages"][0]["content"][0]["text"])
-        view = conversation.view()
+        everybody = ["Mama", "Jurek", "Piotr Nowak"]
+        answer = ("Odpisać?", "Przyjdę w niedzielę.", everybody, "Cześć wszystkim,")
+        kompan, client, mailbox, session, message = self.reply(*letter(answer))
+        view = session.view()
         self.assertEqual(view["tekst"], "Komu odpowiedzieć?")
-        self.assertEqual(texts(view["opcje"]), ["Tylko: Mama", "Wszyscy: Mama, Jurek, Piotr Nowak", "Nikomu"])
-        conversation.answer(2)  # Wszyscy
-        view = conversation.view()
-        self.assertTrue(view["tekst"].startswith("Do: Mama, Jurek, Piotr Nowak.\n\nDzień dobry,"), view["tekst"])
-        conversation.answer(1)  # Wyślij
+        self.assertEqual(texts(view["opcje"]), ["Tylko: Mama", "Wszyscy: Mama, Jurek, Piotr Nowak", SOMEONE_ELSE])
+        choose(session, "Wszyscy: Mama, Jurek, Piotr Nowak")
+        self.assertIn("(Wiadomość dostali też: Jurek, Piotr Nowak.)", opening(client))
+        choose(session, YES)
+        view = choose(session, SHOW)
+        self.assertTrue(view["tekst"].startswith("Do: Mama, Jurek, Piotr Nowak.\n\nCześć wszystkim,"), view["tekst"])
+        choose(session, SEND)
         self.assertEqual(len(mailbox.mails), 1)  # one mail, one thread for all
         self.assertEqual(mailbox.mails[0][:2], ("mama@example.com", "Re: Obiad"))
         self.assertEqual(mailbox.headers[0]["Cc"], "jurek@example.com, piotr@example.org")
         self.assertEqual(mailbox.headers[0]["In-Reply-To"], message["message_id"])
         sent = kompan.correspondence.topic(message["temat_id"])[0]
         self.assertTrue(pages(sent)[0].startswith("Twoja wiadomość do: Mama, Jurek, Piotr Nowak,"))
-        self.assertIn("Wiadomość wysłana do: Mama, Jurek, Piotr Nowak.", conversation.view()["tekst"])
+        self.assertIn("Wiadomość wysłana do: Mama, Jurek, Piotr Nowak.", session.view()["tekst"])
 
     def test_reply_only_to_the_sender(self):
         answer = ("Odpisać?", "Przyjdę.", ["Mama"], "Cześć Mamo,")
-        _, _, mailbox, conversation, _ = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
-        conversation.answer(1)  # Tylko: Mama
-        view = conversation.view()
+        _, _, mailbox, session, _ = self.reply(*letter(answer))
+        view = to_confirmation(session, "Tylko: Mama")
         self.assertTrue(view["tekst"].startswith("Do: Mama.\n\nCześć Mamo,"), view["tekst"])
-        conversation.answer(1)  # Wyślij
+        choose(session, SEND)
         self.assertEqual(mailbox.mails[0][0], "mama@example.com")
         self.assertNotIn("Cc", mailbox.headers[0])
-
-    def test_the_ai_writing_to_everybody_puts_it_first(self):
-        answer = ("Odpisać?", "Przyjdę.", ["Mama", "Jurek", "Piotr Nowak"], "Cześć wszystkim,")
-        _, client, _, conversation, _ = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
-        self.assertEqual(len(client.calls), 1)  # names of the others are fine for the AI
-        self.assertEqual(texts(conversation.view()["opcje"])[0], "Wszyscy: Mama, Jurek, Piotr Nowak")
-        conversation.answer(1)
-        self.assertTrue(conversation.view()["tekst"].startswith("Do: Mama, Jurek, Piotr Nowak.\n\nCześć wszystkim,"))
 
     def test_a_letter_only_to_someone_in_the_copy_is_a_new_message(self):
         # Asking Jurek (on the list, got a copy) for advice must not go to the sender
         answer = ("Zapytać Jurka?", "Mama prosi mnie o pieniądze, co o tym myślisz?", ["Jurek"], "Cześć Jurku,",
                   "Prośba Mamy")
-        _, _, mailbox, conversation, _ = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
-        view = conversation.view()
-        self.assertNotEqual(view["tekst"], "Komu odpowiedzieć?")
-        self.assertEqual(texts(view["opcje"])[0], "Jurek")
-        conversation.answer(1)  # Jurek
-        conversation.answer(len(conversation.view()["opcje"]))  # To wszystko
-        conversation.answer(1)  # Wyślij
+        _, _, mailbox, session, _ = self.reply(*letter(answer))
+        to_confirmation(session, SOMEONE_ELSE, "Jurek", THATS_ALL, REQUEST)
+        choose(session, SEND)
         self.assertEqual(mailbox.mails[0][:2], ("jurek@example.com", "Prośba Mamy"))
         self.assertNotIn("In-Reply-To", mailbox.headers[0])
 
     def test_two_people_without_a_name_from_one_domain_both_get_the_reply(self):
-        kompan, client, mailbox = setup(said("Gotowe.", "OK", "Dalej",
-                                             message=("Odpisać?", "Przyjdę.", ["Mama"], "Cześć,")))
+        kompan, client, mailbox = setup()
         cc = dict(CC, Cc="a@firma.pl, b@firma.pl")
         message = kompan.correspondence.receive(mail(headers=cc))
-        conversation = kompan.reply(message)
-        conversation.answer(2)  # Wszyscy
-        conversation.answer(1)  # Wyślij
+        session = kompan.reply(message)
+        client.answers.extend(letter(("Odpisać?", "Przyjdę.", session._reply_people(), "Cześć,")))
+        choose(session, texts(session.view()["opcje"])[1])  # Wszyscy
+        choose(session, YES)
+        choose(session, SHOW)
+        choose(session, SEND)
         self.assertIn("a@firma.pl", mailbox.headers[0]["Cc"])
         self.assertIn("b@firma.pl", mailbox.headers[0]["Cc"])
 
     def test_nobody(self):
-        answer = ("Odpisać?", "Przyjdę.", ["Mama"])
-        _, _, mailbox, conversation, _ = self.reply(said("Gotowe.", "OK", "Dalej", message=answer))
-        conversation.answer(3)  # Nikomu
-        self.assertEqual(mailbox.mails, [])
+        _, _, mailbox, session, _ = self.reply()
+        choose(session, SOMEONE_ELSE)
+        choose(session, NOBODY)
+        self.assertEqual((session.status, mailbox.mails), (END, []))
 
 
 @unittest.skipIf(TestClient is None, "no fastapi")
@@ -1383,14 +1398,13 @@ class MailFirstTest(unittest.TestCase):
         self.assertIn("żadna wiadomość nie czeka", kompan.mail_for_ai())
 
     def test_the_text_after_a_letter_is_not_about_sending_it(self):
-        letter = ("Odpisać tak?", "Przyjdę.", ["Mama"])
-        wrong = said("Układam list do Mamy. Wysłać go?", "Wyślij", "Popraw", message=letter)
-        kompan, _, _ = setup(said("Co odpowiesz?", "Przyjdę", "Nie"), wrong,
-                             said("Czeka jeszcze Ola.", "Przeczytajmy", "Później", message=letter))
-        conversation = kompan.reply(kompan.correspondence.receive(mail()))
-        conversation.answer(1)
-        self.assertEqual(conversation.view()["status"], PRZEKAZ)
-        self.assertEqual(conversation.steps[-1]["ai"]["wypowiedz"], "Czeka jeszcze Ola.")
+        proposal = ("Odpisać tak?", "Przyjdę.", ["Mama"])
+        summed_up, more, good = letter(proposal)
+        wrong = said("Układam list do Mamy. Wysłać go?", "Wyślij", "Popraw", message=proposal, letter=True)
+        kompan, _, _ = setup(summed_up, more, wrong, good)
+        session = kompan.reply(kompan.correspondence.receive(mail()))
+        self.assertEqual(to_confirmation(session)["status"], PRZEKAZ)
+        self.assertIn("odpowiedz_ai_odrzucona", [e["rodzaj"] for e in session.log.entries()])
 
     def test_names_the_ai_inflects(self):
         # "Przeczytajmy wiadomość od Asi" did not open the message from Asia
@@ -1426,26 +1440,25 @@ class MailFirstTest(unittest.TestCase):
             self.assertNotIn(option, found[0].getMessage())
 
     def test_a_message_answered_in_part_still_waits(self):
-        first, second = said("Dobrze.", "OK", "Dalej"), said("Dobrze.", "OK", "Dalej")
-        for answer, text, left in ((first, "Przyjdę w niedzielę.", ["Co ugotować?"]), (second, "Zupę.", [])):
-            answer["przekaz"] = {"pytanie": "Odpisać tak?", "powitanie": "", "tresc": text, "temat": "",
-                                 "dla": ["Mama"], "wiersz": False, "unanswered": left}
-        kompan, client, mailbox = setup(said("Co odpowiesz?", "Przyjdę", "Nie"), first,
-                                        said("Co ugotować?", "Zupę", "Nic"), second)
+        first = letter(("Odpisać tak?", "Przyjdę w niedzielę.", ["Mama"]), unanswered=["Co ugotować?"])
+        second = letter(("Odpisać tak?", "Zupę.", ["Mama"]))
+        kompan, client, mailbox = setup(*first, *second)
         message = kompan.correspondence.receive(mail(body="Przyjdziesz w niedzielę? Co ugotować?"))
-        conversation = kompan.reply(message)
-        conversation.answer(1)
-        conversation.answer(1)  # Wyślij
+        session = kompan.reply(message)
+        to_confirmation(session)
+        choose(session, SEND)
         saved = kompan.correspondence.get(message["id"])
         self.assertEqual((saved["stan"], saved["open_questions"]), (WAITING, ["Co ugotować?"]))
         self.assertIn("zostały pytania: Co ugotować?", kompan.mail_for_ai())
         self.assertIn("Bez odpowiedzi zostały pytania: Co ugotować?",
                       kompan.reply_opening(saved, kompan.reply_context(saved)))
-        conversation.answer(1)  # Dalej after the result
-        conversation.answer(1)
-        self.assertIn("zostały pytania bez odpowiedzi: Co ugotować?", str(client.calls[2]["messages"]))
-        conversation.answer(1)  # the second letter: in the same topic, nothing left
-        conversation.answer(1)
+        choose(session, GO_ON)  # Dalej after the result: the letter ends
+        again = kompan.reply(saved)  # the second letter: in the same topic, nothing left
+        choose(again, YES)
+        self.assertIn("Bez odpowiedzi zostały pytania: Co ugotować?", opening(client, -1))
+        choose(again, YES)
+        choose(again, SHOW)
+        choose(again, SEND)
         self.assertEqual([m[1] for m in mailbox.mails], ["Re: Obiad", "Re: Obiad"])
         self.assertEqual(kompan.correspondence.get(message["id"])["stan"], CLOSED)
         self.assertIn("żadna wiadomość nie czeka", kompan.mail_for_ai())
@@ -1514,18 +1527,24 @@ class BounceTest(unittest.TestCase):
         self.assertEqual(self.correspondence.announcements(True), ["W Kompanie czekają wiadomości od: Poczta."])
 
     def test_ask_someone_to_pass_it_on(self):
+        # POPROŚ KOGOŚ O PRZEKAZANIE: a letter in Listy, to someone chosen, with the bounced text
         message = self.correspondence.receive(bounce_mail("<ours@kompan>"))
         box = self.kompan.mailbox
         view = box.start("nowe")
         self.assertEqual(view["opcje"], [FORWARD, AGAIN, LATER, NO_REPLY])
         view = box.answer(1)
         self.assertEqual(view["status"], ROZMOWA)
-        opening = self.client.calls[0]["messages"][0]["content"][0]["text"]
-        self.assertIn("Wiadomość tej osoby do: Tomek nie doszła (Serwer odbiorcy uznał ją za spam", opening)
-        self.assertIn("«Szukam studenta do nauki gry na gitarze.»", opening)
-        conversation = self.kompan.get(view["rozmowa"])
-        self.assertIsNone(conversation.reply_to)  # a new letter, not a reply to the mail server
+        session = self.kompan.session(view["rozmowa"])
+        self.assertIsInstance(session, LetterSession)
+        self.assertIsNone(session.reply_to)  # a new letter, not a reply to the mail server
         self.assertEqual(self.correspondence.get(message["id"])["stan"], CLOSED)
+        self.assertEqual(session.view()["tekst"], WHO_ASK)  # who to ask is chosen
+        choose(session, "Jurek")
+        choose(session, THATS_ALL)  # no stage "what about": the AI starts
+        first = opening(self.client)
+        self.assertIn("Do: Jurek.\nSprawa: Prośba o przekazanie wiadomości, która nie doszła", first)
+        self.assertIn("Wiadomość tej osoby do: Tomek nie doszła (Serwer odbiorcy uznał ją za spam", first)
+        self.assertIn("«Szukam studenta do nauki gry na gitarze.»", first)
         # Browsing later: the same choice, no Odpisz
         box.start("lista")
         view = box.answer(1)  # Tomek - one topic: the bounce (the newest)
@@ -1580,8 +1599,9 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((view["status"], view["stale"], [o["numer"] for o in view["opcje"]]),
                          (POCZTA, [], [1, 2, 3, 4]))
         view = self.api.post("/v1/kompan/poczta/odpowiedz", json={"opcja": 1}).json()  # Odpowiedz
-        self.assertEqual(view["status"], PYTANIE)  # the new conversation's view
-        self.assertEqual(view["tekst"], "Co odpowiesz?")
+        self.assertEqual((view["status"], view["tekst"]), (PRZEKAZ, "Do: Mama.\n\nZgadza się?"))  # a letter
+        view = self.api.post(f"/v1/kompan/rozmowy/{view['id']}/odpowiedz", json={"opcja": 1}).json()  # Tak
+        self.assertEqual((view["status"], view["tekst"]), (PYTANIE, "Co odpowiesz?"))
         self.assertEqual(self.api.post("/v1/kompan/poczta/odpowiedz", json={"opcja": 1}).status_code, 409)
 
 

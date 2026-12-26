@@ -32,8 +32,6 @@ from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX,
 from kompan.rozmowa import DONT_SAVE, NEXT, SAVE, ZAPIS  # noqa: E402
 from kompan.rozmowa import SUMMARY_CHARS, SUMMARY_NEAR, SUMMARY_RETRY  # noqa: E402
 from kompan.rozmowa import FROM_LIST, LIST_ASK, LIST_NO_LETTERS, LISTA, NOT_LISTED  # noqa: E402
-from kompan.rozmowa import (LETTER_ASK, LETTER_GO_ON, LETTER_LATER, LETTER_NEW_TOPIC, LETTER_OTHER,  # noqa: E402
-                            LETTER_PUT_AWAY_TOLD, LETTER_TOPIC_TOLD)
 from kompan.poczta import mail_lines  # noqa: E402
 from kompan.wiersze import spoken_poem, stanzas, studio_export  # noqa: E402
 from kompan.wiadomosci import SENT, WAITING, Gmail, People  # noqa: E402
@@ -49,13 +47,14 @@ except ImportError:
 
 
 def said(text, *options, title="Mecz", notes=(), review=False, message=None, mail=False, poem=False, save=None,
-         search=("", ""), person=False, summary=False, closed=(), letter=False):
+         search=("", ""), person=False, summary=False, closed=(), letter=False, skill=None):
     """message: (question, text, [names][, greeting[, subject]]) - a proposal to pass something on;
     poem - the proposal is a poem; save: (title, text) - a poem to save;
     search: (option, query) - a proposal to look something up;
     person - the question is about a person; summary - a letter summed up;
     closed: [(note id, text instead)] - notes the state has closed;
-    letter - a letter is being written, part by part."""
+    letter - a letter is being written, part by part;
+    skill: (name, [people], topic, sentences) - a proposal to go on in another skill."""
     ask, body, names, *rest = message or ("", "", [])
     greeting, subject = (list(rest) + ["", ""])[:2]
     return {"wypowiedz": text, "opcje": list(options), "tytul_rozmowy": title,
@@ -66,7 +65,8 @@ def said(text, *options, title="Mecz", notes=(), review=False, message=None, mai
                                                      "unanswered": []},
             "wiersz": dict(zip(("tytul", "tekst"), save or ("", ""))),
             "szukaj": {"opcja": search[0], "zapytanie": search[1]}, "o_osobe": person, "podsumowanie": summary,
-            "letter": letter}
+            "letter": letter, "skill": dict(zip(("name", "people", "topic", "sentences"),
+                                                 skill or ("", [], "", "")))}
 
 
 A1 = said("Cześć. Oglądałeś wczoraj mecz?", "Tak, cały", "Tylko końcówkę", "Nie")
@@ -613,7 +613,8 @@ class MemoryTest(unittest.TestCase):
             kompan, _ = make(said("A co u Ciebie?", "Dobrze", "Źle", notes=FIVE[3:], review=True, **extra),
                              data=data, send=Mailbox())
             kompan.notes.add([{"tekst": t, "skad": s} for t, s in FIVE[:3]], "wczesniej")
-            self.assertEqual(kompan.new().status, status, extra)
+            # Passing on: only the conversation sending a saved poem (ablelab-plany #145)
+            self.assertEqual(sending_poem(kompan).status, status, extra)
 
     def test_review_needs_the_ai_and_enough_entries(self):
         kompan, _ = make(said("A?", "B", "C", notes=FIVE[:3], review=True))
@@ -842,7 +843,7 @@ class StateTest(unittest.TestCase):
     def test_a_message_sent_in_the_conversation_is_not_a_change(self):
         kompan, client = self.kompan(said("Przekazać Jurkowi?", "Tak", "Nie",
                                           message=("Przekazać?", "Wygrali.", ["Jurek"], "", "Mecz")), A2, A1)
-        conversation = kompan.new()
+        conversation = sending_poem(kompan)
         view = conversation.view()
         self.assertEqual(view["status"], PRZEKAZ)
         while SEND not in texts(conversation.view()["opcje"]):
@@ -858,6 +859,7 @@ class StateTest(unittest.TestCase):
         client.answers.append(said("Przekazać?", "Tak", "Nie", message=("Przekazać?", "Wygrali.", ["Jurek"]),
                                    closed=[(note["id"], "")]))
         conversation = kompan.new()
+        conversation.sending = {"id": "x", "tytul": "Wiersz", "tekst": "Wers"}  # sending a poem: przekaz is there
         conversation.answer(1)
         self.assertEqual(conversation.status, PRZEKAZ)
         self.assertIn("nie została pokazana", conversation.info)
@@ -907,7 +909,18 @@ class PeopleTest(unittest.TestCase):
         self.assertEqual(self.people().names(), [])  # AP_KOMPAN_POMOC="" (the tests)
 
 
+def sending_poem(kompan):
+    """WYŚLIJ KOMUŚ at a saved poem: the only conversation that still passes
+    something on itself (field przekaz), until the module Wiersze (ablelab-plany #145)."""
+    saved, _ = kompan.poems.save("Wiersz o jesieni", POEM, "x")
+    return kompan.send_poem(saved["id"])
+
+
 class MessagesTest(unittest.TestCase):
+    """Passing something on: the confirmation, Wyślij, the result. Letters are
+    written in Listy (test_listy.py); here the same screens in the conversation
+    sending a saved poem."""
+
     def flow(self, *after, names=PEOPLE, message=LEKI, poem=False):
         """The AI's first answer proposes passing something on."""
         mailbox = Mailbox()
@@ -915,13 +928,13 @@ class MessagesTest(unittest.TestCase):
         people(data, *names)
         kompan, client = make(said("Coś jeszcze?", "Tak", "Nie", message=message, poem=poem), *after,
                               data=data, send=mailbox)
-        return kompan, client, mailbox, kompan.new()
+        return kompan, client, mailbox, sending_poem(kompan)
 
     def test_without_mail_nothing_is_proposed(self):
         data = Path(tempfile.mkdtemp())
         people(data, *PEOPLE)
         kompan, client = make(said("Coś jeszcze?", "Tak", "Nie", message=LEKI), data=data)
-        conversation = kompan.new()
+        conversation = sending_poem(kompan)
         self.assertEqual(conversation.status, PYTANIE)
         self.assertIn("Lista jest pusta", client.calls[0]["system"][1]["text"])
 
@@ -1177,7 +1190,7 @@ class MessagesTest(unittest.TestCase):
         people(data, *PEOPLE)
         kompan, _ = make(said("Coś jeszcze?", "Tak", "Nie", message=LEKI), data=data, send=Mailbox(),
                          narrator=recorder)
-        conversation = kompan.new()
+        conversation = sending_poem(kompan)
         self.assertIn(LEKI[0], recorder.texts)
         self.assertTrue(set(PEOPLE) <= set(recorder.texts))
         conversation.answer(1)
@@ -1686,25 +1699,7 @@ class PersonListTest(unittest.TestCase):
 
 
 class SummaryTest(unittest.TestCase):
-    """Before a letter: "Czyli list do X o Y, tak?" with Tak / Nie / Popraw."""
-
-    def test_tak_nie_popraw_without_fixed_buttons(self):
-        kompan, _ = make(SUMMED_UP)
-        conversation = kompan.new()
-        view = conversation.view()
-        self.assertEqual(view["tekst"], SUMMED_UP["wypowiedz"])
-        self.assertEqual(texts(view["opcje"]), ["Tak", "Nie", "Popraw"])  # the AI's options are ignored
-        self.assertEqual(view["stale"], [])
-
-    def test_nie_starts_over(self):
-        for number, told in ((1, "Wybór: Tak (podsumowanie się zgadza)"),
-                             (2, "Wybór: Nie (ta osoba nie chce tego listu w tej postaci: zacznij ustalać od nowa"),
-                             (3, "Wybór: Popraw (dopytaj, co zmienić w podsumowaniu")):
-            kompan, client = make(SUMMED_UP, A2)
-            conversation = kompan.new()
-            conversation.answer(number)
-            self.assertIn(told, client.calls[1]["messages"][-1]["content"][0]["text"])
-            self.assertEqual(conversation.view()["tekst"], A2["wypowiedz"])
+    """Before a letter (Listy): "Czyli list do X o Y, tak?" with Tak / Nie / Popraw."""
 
     def test_rules(self):
         self.assertEqual(problems(said("Czyli list do Darka, tak?", summary=True)), [])
@@ -1713,34 +1708,8 @@ class SummaryTest(unittest.TestCase):
         self.assertTrue(any("podsumowanie" in p for p in problems(letter, people=["Darek"])))
 
 
-PART = said("Co napiszemy najpierw?", "Że chętnie przeczytam", "Że się cieszę", title="List do Mamy",
-            letter=True)
-
-
 class LetterTest(unittest.TestCase):
-    """A letter written part by part: the fixed buttons keep the user in it, Odłóż list puts it away."""
-
-    def test_other_proposals_are_also_other_things_to_write(self):
-        kompan, client = make(PART, PART)
-        conversation = kompan.new()
-        conversation.answer(4)  # Inne propozycje
-        last = client.calls[1]["messages"][-1]["content"][0]["text"]
-        self.assertTrue(last.endswith(LETTER_OTHER), last)
-
-    def test_change_topic_offers_putting_the_letter_away(self):
-        kompan, client = make(PART, PART)
-        conversation = kompan.new()
-        conversation.answer(5)  # Zmień temat
-        view = conversation.view()
-        self.assertEqual((view["status"], view["tekst"], texts(view["opcje"]), view["stale"]),
-                         (PRZEKAZ, LETTER_ASK, [LETTER_NEW_TOPIC, LETTER_LATER, LETTER_GO_ON], []))
-        self.assertFalse(view["mozna_wrocic"])
-        conversation.answer(3)  # Piszemy dalej - the same question, no AI
-        self.assertEqual((conversation.view()["tekst"], len(client.calls)), (PART["wypowiedz"], 1))
-        conversation.answer(5)  # Zmień temat
-        conversation.answer(1)  # Inny temat w liście
-        last = client.calls[1]["messages"][-1]["content"][0]["text"]
-        self.assertTrue(last.endswith(LETTER_TOPIC_TOLD), last)
+    """The conversation writes no letters (ablelab-plany #145): Listy does, part by part."""
 
     def test_without_a_letter_the_buttons_are_as_usual(self):
         kompan, client = make(A1, A2)
@@ -1748,72 +1717,6 @@ class LetterTest(unittest.TestCase):
         conversation.answer(6)  # Zmień temat
         self.assertEqual(conversation.view()["tekst"], A2["wypowiedz"])
         self.assertTrue(client.calls[1]["messages"][-1]["content"][0]["text"].endswith(") " + ZMIEN_TEMAT))
-
-    def test_a_letter_put_away_comes_back_in_the_next_conversation_once(self):
-        kompan, client = make(A1, PART, A2, SUMMARY, A1, A1)
-        conversation = kompan.new()
-        conversation.answer(1)
-        conversation.answer(5)  # Zmień temat
-        conversation.answer(2)  # Odłóż list
-        last = client.calls[1 + 1]["messages"][-1]["content"][0]["text"]
-        self.assertTrue(last.endswith(LETTER_PUT_AWAY_TOLD), last)
-        self.assertEqual(conversation.view()["tekst"], A2["wypowiedz"])
-        kompan.new()
-        opening = [c for c in client.calls if "Zacznij nową rozmowę" in json.dumps(c["messages"], ensure_ascii=False)]
-        first = opening[-1]["messages"][0]["content"]
-        first = first if isinstance(first, str) else first[0]["text"]
-        self.assertIn("odłożyła wcześniej list, „List do Mamy”", first)
-        self.assertIn("Kompan: " + PART["wypowiedz"], first)
-        self.assertIn("Kompan: " + A1["wypowiedz"], first)  # the step before the letter: who it is for
-        kompan.new()  # told once
-        first = client.calls[-1]["messages"][0]["content"]
-        first = first if isinstance(first, str) else first[0]["text"]
-        self.assertNotIn("odłożyła", first)
-
-    def test_the_letter_menu_survives_a_restart(self):
-        kompan, _ = make(PART)
-        conversation = kompan.new()
-        conversation.answer(5)  # Zmień temat
-        again = type(conversation)(conversation.directory, kompan)
-        self.assertEqual((again.view()["status"], texts(again.view()["opcje"])),
-                         (PRZEKAZ, [LETTER_NEW_TOPIC, LETTER_LATER, LETTER_GO_ON]))
-
-    def test_a_long_letter_is_confirmed_in_parts(self):
-        body = " ".join(f"Zdanie numer {i}, ciepłe i pełne, takie jak w prawdziwym liście." for i in range(12))
-        self.assertLessEqual(len(body), 900)
-        mailbox = Mailbox()
-        data = Path(tempfile.mkdtemp())
-        people(data, "Mama")
-        kompan, _ = make(said("Coś jeszcze?", "Tak", "Nie", message=("Wysłać?", body, ["Mama"], "Cześć Mamo,"),
-                              letter=True), data=data, send=mailbox)
-        conversation = kompan.new()
-        conversation.answer(1)  # Mama - the only one, straight to the confirmation
-        view = conversation.view()
-        self.assertTrue(view["tekst"].startswith("Do: Mama.\n\nCześć Mamo, Zdanie numer 0"), view["tekst"])
-        screens = [view["tekst"]]
-        while texts(view["opcje"]) == [NEXT]:
-            conversation.answer(1)  # Dalej
-            view = conversation.view()
-            screens.append(view["tekst"])
-        self.assertGreater(len(screens), 1)
-        self.assertTrue(all(mail_lines(screen) <= POEM_LINES for screen in screens))
-        self.assertTrue(screens[-1].endswith("\n\nWysłać?"))
-        self.assertEqual(texts(view["opcje"]), [SEND, FIX, DONT_SEND])
-        conversation.answer(1)  # Wyślij
-        self.assertIn(body, mailbox.mails[0][2])
-
-    def test_after_sending_the_buttons_are_as_usual(self):
-        data = Path(tempfile.mkdtemp())
-        people(data, "Mama")
-        kompan, client = make(said("Coś jeszcze?", "Tak", "Nie", message=("Wysłać?", "Przyjdę.", ["Mama"]),
-                                   letter=True), PART, data=data, send=Mailbox())
-        conversation = kompan.new()
-        conversation.answer(1)  # Mama
-        conversation.answer(texts(conversation.view()["opcje"]).index(SEND) + 1)
-        conversation.answer(texts(conversation.view()["opcje"]).index(NEXT) + 1)  # after the result
-        conversation.answer(len(conversation.view()["opcje"]) + 3)  # Zmień temat
-        self.assertIn(") " + ZMIEN_TEMAT + " (Wiadomość wysłana", client.calls[-1]["messages"][-1]["content"][0]["text"])
-        self.assertFalse(conversation.steps[-1]["ai"]["letter"])  # the AI left "letter" on
 
     def test_rules(self):
         self.assertEqual(problems(said("Co?", "A", "B", letter=True,

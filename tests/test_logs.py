@@ -11,8 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from engine import logs  # noqa: E402
-from test_kompan import said  # noqa: E402
-from test_kompan_poczta import mail, setup  # noqa: E402
+from test_kompan_poczta import choose, letter, mail, setup, to_confirmation  # noqa: E402
+from kompan.rozmowa import SEND  # noqa: E402
 
 try:
     from fastapi import FastAPI
@@ -139,20 +139,19 @@ class MailTest(unittest.TestCase):
         self.assertNotIn("WARNING", out.text)
 
     def test_no_content_names_or_addresses_in_the_logs(self):
-        kompan, _, mailbox = setup(said(f"Co odpowiesz {SECRET}?", f"Przyjdę, {SECRET}", "Nie"),
-                                   said("Dobrze.", "OK", "Dalej",
-                                        message=("Odpisać?", f"Przyjdę na {SECRET}.", [], "Dzień dobry,")))
+        kompan, _, mailbox = setup(*letter(("Odpisać?", f"Przyjdę na {SECRET}.", [f"Jan {SECRET}"], "Dzień dobry,"),
+                                          title=f"Koncert {SECRET}"))
         with Captured() as out:
             kompan.correspondence.receive(mail(sender="jan@example.com", name=f"Jan {SECRET}",
                                                subject=f"Koncert {SECRET}", body=f"Gramy {SECRET} w sobotę."))
             kompan.mailbox.start("nowe")
             kompan.mailbox.answer(1)  # Odpowiedz
-            conversation = kompan.get(kompan.mailbox.view()["rozmowa"])
-            conversation.answer(1)
-            conversation.answer(1)  # Wyślij
+            session = kompan.session(kompan.mailbox.view()["rozmowa"])  # Listy
+            to_confirmation(session)
+            choose(session, SEND)
         self.assertEqual(len(mailbox.mails), 1)  # the whole path went through
         self.assertIn("kompan.wysylka: sent id=", out.text)
-        self.assertIn("ai: answer purpose=rozmowa", out.text)
+        self.assertIn("ai: answer purpose=listy", out.text)
         self.assertNotIn(SECRET.lower(), out.text.lower())
         self.assertNotIn("jan@example.com", out.text)
         self.assertNotIn("Jan", out.text)

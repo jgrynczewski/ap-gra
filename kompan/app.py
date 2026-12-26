@@ -138,12 +138,19 @@ def not_found(request: Request, error: NotFound) -> JSONResponse:
 
 
 def _conversation(cid: str) -> Conversation:
-    """A conversation or a letter (the skill Listy) - the same requests."""
+    """A conversation or a letter (the skill Listy) - the same requests. A
+    conversation gone on in a letter: the letter, until it comes back."""
     kompan = app.state.kompan
-    found = (kompan.get(cid) or kompan.letters.get(cid)) if CONVERSATION_ID.fullmatch(cid) else None
+    found = kompan.session(cid) if CONVERSATION_ID.fullmatch(cid) else None
     if found is None:
         raise NotFound(f"Nie ma rozmowy {cid!r}.")
-    return found
+    return found.active()
+
+
+def _view(conversation: Conversation) -> dict:
+    """After a choice the conversation may have gone on in a letter, and a letter
+    may have come back to its conversation: AP gets what is shown now."""
+    return conversation.active().view()
 
 
 class Answer(BaseModel):
@@ -301,28 +308,28 @@ def state(cid: str) -> dict:
 def answer(cid: str, body: Answer) -> dict:
     conversation = _conversation(cid)
     conversation.answer(body.opcja)
-    return conversation.view()
+    return _view(conversation)
 
 
 @app.post("/v1/kompan/rozmowy/{cid}/wroc")
 def back(cid: str) -> dict:
     conversation = _conversation(cid)
     conversation.back()
-    return conversation.view()
+    return _view(conversation)
 
 
 @app.post("/v1/kompan/rozmowy/{cid}/powrot")
 def come_back(cid: str) -> dict:
     conversation = _conversation(cid)
     conversation.come_back()
-    return conversation.view()
+    return _view(conversation)
 
 
 @app.post("/v1/kompan/rozmowy/{cid}/wyjscie")
 def leave(cid: str) -> dict:
     conversation = _conversation(cid)
     conversation.leave()
-    return conversation.view()
+    return _view(conversation)
 
 
 # --- WIADOMOŚCI (stage 5) ------------------------------------------------------
@@ -342,8 +349,8 @@ def _mailbox_view() -> dict:
     mailbox = kompan.mailbox
     kompan.record_texts(mailbox.texts())  # short labels; a message's parts are recorded when it came
     view = mailbox.view()
-    if view["status"] == ROZMOWA:
-        return kompan.get(view["rozmowa"]).view()
+    if view["status"] == ROZMOWA:  # ODPOWIEDZ, NAPISZ DALEJ: a letter (the skill Listy)
+        return kompan.session(view["rozmowa"]).view()
     audio = lambda text: audio_of(kompan.narrator, text, AUDIO_URL)  # noqa: E731
     if view["status"] != POCZTA:
         return {**view, "audio": audio(view.get("tekst", ""))}
