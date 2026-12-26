@@ -465,6 +465,15 @@ class FromConversationTest(unittest.TestCase):
         self.assertIn(f"- listy: {DESCRIPTION} Odpowiedź do wyboru: „{OFFER}”.", client.calls[0]["system"][1]["text"])
         self.assertIn("skill", client.calls[0]["output_config"]["format"]["schema"]["properties"])
 
+    def test_a_second_write_a_letter_answer_from_the_ai_is_sent_back(self):
+        twice = said("Ola pytała o mecz. Możesz o tym napisać list do Mamy.", "Dobrze, napiszmy ten list",
+                     "Nie teraz", title="Mecz w sobotę",
+                     skill=(LETTERS, ["Mama"], QUESTION, "Mama pytała, czy przyjdę w sobotę na mecz."))
+        kompan, client, _ = setup(twice, CHAT)
+        view = kompan.new().view()
+        self.assertEqual(texts(view["opcje"]), ["Opowiedz o meczu", "Nie teraz", OFFER])
+        self.assertIn("„Dobrze, napiszmy ten list” to drugie „Napisz o tym list”", told(client))
+
     def test_the_letter_starts_with_the_context_and_goes_back_after_sending(self):
         kompan, client, mailbox, conversation = conversation_letter(SUMMED_UP, MORE, LETTER, AFTER)
         session = choose(conversation, OFFER) and conversation.active()
@@ -480,11 +489,10 @@ class FromConversationTest(unittest.TestCase):
         choose(session, SEND)
         self.assertEqual(mailbox.mails[0][0], "mama@example.com")
         view = choose(session, NEXT)  # Dalej after "Wiadomość wysłana do: Mama."
-        self.assertEqual((view["id"], view["status"], view["tekst"]), (conversation.id, PYTANIE, CHAT["wypowiedz"]))
-        self.assertEqual(texts(view["opcje"]), ["Opowiedz o meczu", "Nie teraz"])  # the letter is written
-        choose(conversation, "Nie teraz")
-        self.assertIn("Wybór: Nie teraz (Wiadomość wysłana do: Mama.)", told(client))
-        self.assertEqual(conversation.view()["tekst"], AFTER["wypowiedz"])
+        # Back in the conversation: the choice goes to its AI with how the letter ended -
+        # a new screen, not the one from before the letter
+        self.assertIn(f"Wybór: {OFFER} (Wiadomość wysłana do: Mama.)", told(client))
+        self.assertEqual((view["id"], view["status"], view["tekst"]), (conversation.id, PYTANIE, AFTER["wypowiedz"]))
 
     def test_dont_send_and_putting_away_go_back_too(self):
         for last, expected in ((DONT_SEND, NOT_SENT_INFO), (None, PUT_AWAY_INFO)):
@@ -502,10 +510,9 @@ class FromConversationTest(unittest.TestCase):
             else:
                 choose(session, ZMIEN_TEMAT)
                 view = choose(session, LETTER_LATER)
-            self.assertEqual((view["id"], view["tekst"]), (conversation.id, CHAT["wypowiedz"]))
+            self.assertEqual((view["id"], view["tekst"]), (conversation.id, AFTER["wypowiedz"]))
             self.assertEqual(mailbox.mails, [])
-            choose(conversation, "Nie teraz")
-            self.assertIn(expected, told(client))
+            self.assertIn(f"Wybór: {OFFER}{expected}", told(client))
 
     def test_leaving_in_the_letter_and_coming_back_to_the_conversation(self):
         kompan, client, _, conversation = conversation_letter(DETAILS)
@@ -656,7 +663,7 @@ class ApiTest(unittest.TestCase):
             app.state.kompan = old
 
     def test_from_the_conversation_and_back(self):
-        kompan, client, _ = setup(CHAT, DETAILS)
+        kompan, client, _ = setup(CHAT, DETAILS, AFTER)
         old = app.state.kompan
         app.state.kompan = kompan
         try:
@@ -679,7 +686,8 @@ class ApiTest(unittest.TestCase):
             view = api.post(f"/v1/kompan/rozmowy/{lid}/odpowiedz",
                             json={"opcja": len(view["opcje"]) + 3}).json()  # Zmień temat
             view = api.post(f"/v1/kompan/rozmowy/{lid}/odpowiedz", json={"opcja": 2}).json()  # Odłóż list
-            self.assertEqual((view["id"], view["status"], view["tekst"]), (cid, PYTANIE, CHAT["wypowiedz"]))
+            view = api.get(f"/v1/kompan/rozmowy/{cid}").json()
+            self.assertEqual((view["id"], view["status"], view["tekst"]), (cid, PYTANIE, AFTER["wypowiedz"]))
         finally:
             app.state.kompan = old
 

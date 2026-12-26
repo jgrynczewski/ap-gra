@@ -321,6 +321,11 @@ LETTER_TOPIC_TOLD = "Zmień temat (w tym samym liście: zaproponuj coś wyraźni
 SKILL_UNKNOWN = "pole skill.name: teraz tylko {} albo puste"
 SKILL_NONE = "pole skill: teraz nie ma dokąd przejść, zostaw je puste"
 SKILL_ROOM = f"z propozycją przejścia (pole skill) razem najwyżej {MAX_OPTIONS} odpowiedzi do wyboru"
+SKILL_TWICE = ("odpowiedź „{}” to drugie „Napisz o tym list” - system dodaje je sam (pole skill); "
+               "daj w zamian inną odpowiedź, bez pisania listu")
+# An AI answer about writing a letter, next to the one the system adds (field "skill")
+WRITE_LETTER = re.compile(r"\b(?:(?:na)?pis|wys[łl]|wy[śs]l)\w*\b.*\b(?:list|mail|wiadomo)"
+                          r"|\b(?:list|mail)\w*\b.*\b(?:(?:na)?pis|wys[łl]|wy[śs]l)\w*", re.I)
 SKILLS_FOR_AI = "### Umiejętności, do których możesz zaproponować przejście (pole skill)\n\n{}"
 NO_SKILLS_FOR_AI = "Teraz żadnej: pole skill zostaw puste."
 
@@ -1381,7 +1386,8 @@ class Conversation:
         lookup = answer.get("szukaj") or NO_SEARCH
         shown = (len(answer["opcje"]) + bool(search and lookup["zapytanie"].strip()) + 1
                  + bool(listed and answer.get("o_osobe")))
-        return offered[name].offer_problems(offer) + ([SKILL_ROOM] if shown > MAX_OPTIONS else [])
+        twice = [SKILL_TWICE.format(o.strip()) for o in answer["opcje"] if WRITE_LETTER.search(o)]
+        return offered[name].offer_problems(offer) + ([SKILL_ROOM] if shown > MAX_OPTIONS else []) + twice
 
     def _skill_offer(self, offer: dict) -> dict:
         """The checked proposal with the answer to choose from the skill."""
@@ -1490,8 +1496,10 @@ class Conversation:
                     record, sending = self._list_start(), []
                 elif number == offer_number(last):
                     # "Napisz o tym list": the skill starts with what the AI gave; nothing goes to the AI
+                    # now - the choice goes to it on coming back, with how the letter ended
                     last["skill"]["used"] = True
                     self._skill_request = {k: last["skill"][k] for k in ("name", "people", "topic", "sentences")}
+                    self._skill_request["after"] = CHOICE + chosen
                     self._save()
                     return
                 elif self._in_letter(last) and chosen == ZMIEN_TEMAT:
@@ -2103,14 +2111,16 @@ class Conversation:
 
     def skill_done(self, info: str, ask: bool = True) -> None:
         """The skill's session ended (the letter went, was dropped or put away): the
-        same screen as before it, the AI hears with the next choice what happened.
+        choice that started it goes to the AI with what happened, so the screen
+        after it is a new one (not the one from before the letter); without a
+        choice to send - the same screen, the AI hears it with the next choice.
         ask=False - the user is not coming back here now (the letter goes on from
         NAPISZ LIST): only detached, no AI asked."""
         with self._lock:
             link, self.skill_session = self.skill_session or {}, None
             self.log.write("umiejetnosc_koniec", umiejetnosc=link.get("skill", ""), informacja=info)
             if link.get("after") and ask:
-                self._choose(link["after"] + info)  # asked to read the message: that choice goes to the AI now
+                self._choose(link["after"] + info)  # "Napisz o tym list" or reading a message: to the AI now
                 return
             self.info += info
             self.status = PYTANIE
