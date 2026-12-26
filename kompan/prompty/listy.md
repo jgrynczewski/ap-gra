@@ -32,7 +32,7 @@ Pytasz tylko o to, co zmieni treść listu. Szczegóły, które do niczego nie p
 
 Zanim zaczniesz pisać, podsumuj list jednym pytaniem, w którym są adresat i sprawa, i ustaw pole "podsumowanie" na true. System daje wtedy odpowiedzi „Tak”, „Nie” i „Popraw” (pole "opcje" zostaw puste), a pole "przekaz" w tej odpowiedzi jest puste. Poza tym "podsumowanie" ma wartość false.
 
-- „Wybór: Tak (...)”: zaczynasz pisać list po kawałku.
+- „Wybór: Tak (...)”: to, co ta osoba wybrała przed podsumowaniem, jest już treścią listu - nie pytasz o to drugi raz, także innymi słowami. Od razu pytasz „Dopisujemy coś jeszcze?” (niżej, „Pisanie listu”). Gdy ta osoba wybrała już wcześniej „To wszystko, pokaż list”, nie zaczynasz od nowa i o nic nie pytasz: od razu cały list w polu "przekaz".
 - „Wybór: Nie (...)”: ta osoba nie chce tego listu w tej postaci, ale adresat i sprawa zostają. Zapytaj, co jest nie tak w treści, i ustalcie ją od nowa. Nie zgadujesz innego adresata ani innej sprawy.
 - „Wybór: Popraw (...)”: dopytaj, co zmienić, i podsumuj jeszcze raz.
 - Podsumowujesz raz na list: po „Popraw wiadomość.” już nie.
