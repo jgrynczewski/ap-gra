@@ -347,10 +347,14 @@ SKILL_TWICE = ("odpowiedź „{}” to drugie „{}” - system dodaje je sam (p
                "daj w zamian inną drogę w rozmowie")
 SKILL_OWN = ("odpowiedź „{}” to pisanie, którego w rozmowie nie ma - zamiast niej zaproponuj przejście "
              "w polu skill („{}”) albo daj inną drogę w rozmowie")
+SKILL_OWN_CLOSED = "odpowiedź „{}” to pisanie, którego teraz nie ma - daj w zamian inną drogę w rozmowie"
 # An AI answer about writing a letter, next to the one the system adds (field
 # "skill"); each skill has such a pattern of its own (own_offer)
-WRITE_LETTER = re.compile(r"\b(?:(?:na)?pis|wys[łl]|wy[śs]l)\w*\b.*\b(?:list|mail|wiadomo)"
-                          r"|\b(?:list|mail)\w*\b.*\b(?:(?:na)?pis|wys[łl]|wy[śs]l)\w*", re.I)
+# (a verb of writing or sending, then within a few words the letter itself: "Napiszmy list do Ani",
+# "Wyślij wiadomość"; not "Wysłuchajmy wiadomości z radia", "Napiszmy coś o listopadzie")
+LETTER_WORD = r"(?:list(?:u|y|em|ów|ach|ami|om|owi)?|e-?mail\w*|mail\w*|wiadomo[śs]\w*)"
+WRITE_LETTER = re.compile(r"\b(?:napis\w*|wy[śs]l(?:ij|ijmy|ijcie|ę|e|emy)|wys[łl]a[ćc]\w*|wysy[łl]\w*)\s+"
+                          r"(?:\w+\s+){0,3}?" + LETTER_WORD + r"\b", re.I)
 SKILLS_FOR_AI = "### Umiejętności, do których możesz zaproponować przejście (pole skill)\n\n{}"
 NO_SKILLS_FOR_AI = "Teraz żadnej: pole skill zostaw puste."
 
@@ -1235,6 +1239,7 @@ class Conversation:
         # The saved poem this conversation was started to send (Kompan.send_poem): {"id", "tytul", "tekst"};
         # a poem proposed to pass on is always this text, whatever the AI wrote
         self.sending: dict | None = None
+        self.old_poem = False  # a poem written here from before the skill Wiersze (_restore)
         # Choosing someone from the list of people: {"strona": page}
         self.choosing: dict | None = None
         self._generation = 0  # bumped by WRÓĆ - older AI answers are dropped
@@ -1258,6 +1263,9 @@ class Conversation:
         self.fixing = saved.get("poprawiany_wiersz", "")
         self.skill_session = saved.get("skill_session")
         self.sending = saved.get("wysylany_wiersz")
+        # Seen once and kept (Popraw empties poem): a conversation from before the skill Wiersze
+        # that writes a poem - NAPISZ WIERSZ (its opening, with notes added after it) or a poem waiting
+        self.old_poem = saved.get("stary_wiersz", bool(self.fixing or self.poem) or OLD_NEW_POEM in self.opening)
         self.snapshot = saved.get("migawka")
         self.told = saved.get("podane")
         self.choosing = saved.get("lista")
@@ -1463,7 +1471,9 @@ class Conversation:
 
     def _old_poem(self) -> bool:
         """A poem written in this conversation from before the skill Wiersze (OLD_POEM_SCHEMA)."""
-        return bool(self.fixing or self.poem) or self.opening.endswith(OLD_NEW_POEM + " Zapytaj krótko, o czym ma być.")
+        if not self.old_poem and (self.fixing or self.poem or OLD_NEW_POEM in self.opening):
+            self.old_poem = True  # kept from now on (Popraw empties poem), saved in stan.json
+        return self.old_poem
 
     def _problems(self, answer: dict, search: bool, listed: bool) -> list[str]:
         return problems(answer, self.kompan.message_people() + self._reply_people(),
@@ -1477,9 +1487,16 @@ class Conversation:
         name = offer["name"].strip()
         offered = self.kompan.offered_skills()
         if not name:
-            # Writing a letter or a poem only goes through the skill: an answer of the AI's own would lead nowhere
-            return [SKILL_OWN.format(o.strip(), skill.offer) for o in answer["opcje"] for skill in offered.values()
-                    if getattr(skill, "own_offer", None) is not None and skill.own_offer.search(o)][:1]
+            # Writing a letter or a poem only goes through the skill: an answer of the AI's own would lead
+            # nowhere (also while the skill is closed - then without proposing it)
+            found = []
+            for skill in self.kompan.skills.all():
+                own = getattr(skill, "own_offer", None)
+                if own is None or not getattr(skill, "offer", "") or self._writes_here(skill.name):
+                    continue
+                found += [(SKILL_OWN.format(o.strip(), skill.offer) if skill.name in offered
+                           else SKILL_OWN_CLOSED.format(o.strip())) for o in answer["opcje"] if own.search(o)]
+            return found[:1]
         if name not in offered:
             return [SKILL_UNKNOWN.format(", ".join(offered)) if offered else SKILL_NONE]
         lookup = answer.get("szukaj") or NO_SEARCH
@@ -1489,6 +1506,11 @@ class Conversation:
         twice = [SKILL_TWICE.format(o.strip(), offered[name].offer) for o in answer["opcje"]
                  if own is not None and own.search(o)]
         return offered[name].offer_problems(offer) + ([SKILL_ROOM] if shown > MAX_OPTIONS else []) + twice
+
+    def _writes_here(self, skill: str) -> bool:
+        """This conversation itself writes what the skill does: a poem from
+        before the skill Wiersze, a poem being sent (WYŚLIJ KOMUŚ)."""
+        return (skill == "wiersze" and self.old_poem) or (skill == "listy" and bool(self.sending))
 
     def _skill_offer(self, offer: dict) -> dict:
         """The checked proposal with the answer to choose from the skill."""
@@ -2514,7 +2536,7 @@ class Conversation:
             "streszczone": self.folded, "summary_failed": self.summary_failed, "przeglad": self.review, "przekaz": self.message,
             "poprawa": self.fix_for, "informacja": self.info, "odpowiedz_na": self.reply_to,
             "czytanie": self.reading, "wiersz": self.poem, "poprawiany_wiersz": self.fixing,
-            "wysylany_wiersz": self.sending, "migawka": self.snapshot, "podane": self.told,
+            "wysylany_wiersz": self.sending, "stary_wiersz": self.old_poem, "migawka": self.snapshot, "podane": self.told,
             "lista": self.choosing,
             "bez_internetu": self.offline, "brak_srodkow": self.no_credit,
             "skill_session": self.skill_session,

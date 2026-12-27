@@ -242,6 +242,48 @@ class OldPoemConversationTest(unittest.TestCase):
         self.assertTrue(conversation._old_poem())
 
 
+    def test_napisz_wiersz_with_a_note_after_the_opening(self):
+        kompan, client, _ = setup(READY)
+        kompan.new(opening="Ta osoba chce napisać nowy wiersz. Zapytaj krótko, o czym ma być. "
+                           "(Wciąż nie udało się wysłać wiadomości do Ani.)")
+        self.assertIn("wiersz", client.calls[0]["output_config"]["format"]["schema"]["properties"])
+
+    def test_still_a_poem_conversation_after_popraw(self):
+        kompan, client, _ = setup(READY, WRITING)
+        conversation = kompan.new()
+        conversation.poem = {"tytul": "Ulewa", "tekst": "Deszcz"}  # a poem waiting at the update
+        self.assertTrue(conversation._old_poem())
+        conversation.poem = None  # Popraw
+        self.assertTrue(conversation._old_poem())
+        conversation._save()
+        kompan._conversations.clear()  # a restart
+        self.assertTrue(kompan.get(conversation.id).old_poem)
+
+    def test_its_own_poem_answers_are_not_sent_back(self):
+        own = said("Ulewa.", "Napiszmy wiersz o deszczu", "Nie teraz", title="Ulewa")
+        kompan, client, _ = setup(own)
+        conversation = kompan.new(opening="Ta osoba chce napisać nowy wiersz. Zapytaj krótko, o czym ma być.")
+        self.assertEqual(conversation.status, PYTANIE)
+        self.assertNotIn("to pisanie, którego", told(client))
+
+
+class OwnWritingTest(unittest.TestCase):
+    def test_a_poem_answer_while_poems_are_closed_is_sent_back_without_the_skill(self):
+        own = said("Ale leje.", "Napiszmy wiersz o deszczu", "Nie teraz", title="Deszcz")
+        kompan, client, _ = setup(own, AFTER, wiersze=1.0)
+        kompan.costs.add(DEFAULT_MODEL, ONE_USD, POEMS)
+        kompan.new()
+        self.assertIn("„Napiszmy wiersz o deszczu” to pisanie, którego teraz nie ma", told(client))
+
+    def test_the_letter_pattern_only_for_writing_a_letter(self):
+        from kompan.rozmowa import WRITE_LETTER
+        for text in ("Napiszmy list do Ani", "Wyślij wiadomość do Kuby", "Napisz maila do Ewy", "Wyślę list"):
+            self.assertTrue(WRITE_LETTER.search(text), text)
+        for text in ("Wysłuchajmy wiadomości z radia", "Napiszmy coś o listopadzie",
+                     "Wysłuchaj listy przebojów", "Opowiedz o liście z dzieciństwa"):
+            self.assertFalse(WRITE_LETTER.search(text), text)
+
+
 @unittest.skipIf(TestClient is None, "fastapi not installed")
 class ApiTest(unittest.TestCase):
     def test_the_board_starts_the_skill(self):
