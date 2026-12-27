@@ -19,7 +19,8 @@ conversations. Only finished days, each once; nothing is sent anywhere.
 
 Kompan's skills have lines of their own (ablelab-plany #169), from the logs of
 their sessions: "user.kompan.listy" (listy/*/log.jsonl) and
-"user.kompan.wiersze" (pisanie_wierszy/*/log.jsonl). "user.kompan" is the
+"user.kompan.wiersze" (pisanie_wierszy/*/log.jsonl), "user.kompan.gry" (gry/*/log.jsonl:
+the conversation about the idea, #170; making the game stays "user.creator"). "user.kompan" is the
 conversation only (rozmowy/*/log.jsonl), as it always was: no answer is
 counted twice, so the lines add up to all of Kompan.
 
@@ -57,7 +58,7 @@ TOKENS = {"wejscie": "input", "wyjscie": "output", "z_pamieci": "cache_read", "d
 WASTED = {"odrzucone": "rejected", "pominiete": "dropped", "przerwane": "stopped"}
 CHOICE, DAILY_LIMIT, SENT = "odpowiedz_uzytkownika", "limit_dzienny", "wiadomosc_do_wysylki"
 # Where an agent's session logs are (in its data directory); the rest: "rozmowy"
-SESSIONS = {"user.kompan.listy": "listy", "user.kompan.wiersze": "pisanie_wierszy"}
+SESSIONS = {"user.kompan.listy": "listy", "user.kompan.wiersze": "pisanie_wierszy", "user.kompan.gry": "gry"}
 KOMPAN = ("user.kompan", *SESSIONS)  # what Kompan writes (kompan/app.py)
 
 
