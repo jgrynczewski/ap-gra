@@ -22,7 +22,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from kreator.ai import AI
-from kreator.rozmowa import new_id
+from kreator.wspolne import new_id
 
 from ..rozmowa import NO_PROPOSAL, NO_SKILL, POEM_NOT_SAVED, SCHEMA
 from .base import Work

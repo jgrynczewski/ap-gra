@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 from kreator.ai import AI
-from kreator.rozmowa import new_id
+from kreator.wspolne import new_id
 
 from ..poczta import CLOSED
 from ..rozmowa import (ANYONE_ELSE, EVERYBODY, LETTER_GO_ON, LETTER_LATER, LETTER_OTHER, MAX_OPTIONS, MIN_OPTIONS,

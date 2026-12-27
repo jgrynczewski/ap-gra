@@ -1,6 +1,6 @@
 # Tworzenie gier przez użytkownika AP
 
-**Status:** projekt zatwierdzony 2026-11-07, działa na komputerze z AP od 2026-11-08; zostały testy P12 i P13 (`GRA_PLAN.md` w repo AP). Użytkownik AP odpowiada na pytania na planszy ze skanowaniem, a gotowa gra pojawia się jako nowy kafelek, bez udziału programisty.
+**Status:** projekt zatwierdzony 2026-11-07, działa na komputerze z AP od 2026-11-08. **Od ablelab-plany#170 (2026-12-27) rozmowę o pomyśle prowadzi Kompan** (umiejętność Gry, `kompan/skills/games.py`, prompt `kompan/prompty/gry.md`, Opus z limitem 2 $ dziennie, koszty pod `gry`); STWÓRZ GRĘ w AP otwiera Kompana, a Kompan może zaproponować „Zróbmy z tego grę” w rozmowie. Kreator tylko robi grę z gotowego pomysłu (`POST /v1/kreator/zadania`) i pilnuje limitu gier. Dawna rozmowa kreatora (`kreator/rozmowa.py`, `/v1/kreator/rozmowy`, ekran `modules/kreator.py` w AP) usunięta; testy P12, P13 starego ekranu odpadają. Użytkownik AP odpowiada na pytania na planszy ze skanowaniem, a gotowa gra pojawia się jako nowy kafelek, bez udziału programisty.
 
 ## Ustalenia
 
@@ -60,7 +60,7 @@ Testy automatyczne w kontenerze (`docker build --target test .`) po każdym etap
 - [x] Streszczenie pomysłu, ROZPOCZNIJ / INNY POMYSŁ; „Inne propozycje” dodawane przez kod; nagrania pytań przed pokazaniem
 - [x] Testy z udawanym AI (58 OK)
 - Model `claude-opus-5-5`, wysiłek `medium` (zmiana w `.env`). Przy odmowie z powodów bezpieczeństwa API samo ponawia na innym modelu (`fallbacks: "default"`)
-- Prompt rozmowy: `kreator/prompty/rozmowa.md`
+- Prompt rozmowy: `kreator/prompty/rozmowa.md` (do #170; teraz `kompan/prompty/gry.md`)
 - Sprawdzone w etapie 7 (2026-11-08): prawdziwe zapytania do AI działają; `docker compose` na komputerze z AP ma wersję 2.35, więc opcjonalny `.env` działa
 
 **Etap 4 - tworzenie gry**

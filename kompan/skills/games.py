@@ -1,7 +1,7 @@
 """The skill "gry": thinking up an adventure game with Kompan (ablelab-plany #170).
 
 The conversation about the idea moved here from the creator (it was
-kreator/rozmowa.py); making the game stays in the creator: ROZPOCZNIJ hands the
+kreator/rozmowa.py, removed); making the game stays in the creator: ROZPOCZNIJ hands the
 idea to it (POST /v1/kreator/zadania), and the game appears on the games
 board when it is ready. The creator also keeps the limit of games (a day, a
 week): asked before the session starts and before the skill is offered, so a
@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Callable
 
 from kreator.ai import AI
-from kreator.rozmowa import new_id
+from kreator.wspolne import new_id
 
 from ..rozmowa import (NO_POEM, NO_PROPOSAL, NO_SKILL, PRZEKAZ, PYTANIE, SCHEMA, TEXT_LINES,
                        ConversationError, problems, text_lines)
@@ -69,7 +69,7 @@ GAME_SCHEMA = {
 NOTHING_ELSE = {"zapamietaj": [], "pora_na_przeglad": False, "nieaktualne": [], "pora_na_wiadomosc": False,
                 "przekaz": NO_PROPOSAL, "szukaj": {"opcja": "", "zapytanie": ""}, "o_osobe": False,
                 "podsumowanie": False, "letter": False, "skill": NO_SKILL, "wiersz": NO_POEM}
-GAME_TITLE_CHARS = 40  # kreator/rozmowa.py TITLE_CHARS: the tile on the games board
+GAME_TITLE_CHARS = 40  # kreator/wspolne.py TITLE_CHARS: the tile on the games board
 SUMMARY_CHARS = 500
 
 # The first message to the AI

@@ -19,8 +19,9 @@ A fixed line of steps, each saving its result to dane/zadania/<id>/:
 A step whose result is on disk is not done again, so after a restart of the
 computer the work goes on from the step it stopped at. Games are made one at
 a time (one AI job, one narrator). Everything - the AI requests and answers
-too - goes to the log of the conversation (rozmowy/<id>/log.jsonl), so one
-file tells the whole story of the game; a copy goes into the game.
+too - goes to rozmowy/<id>/log.jsonl (the id of the Kompan session the idea
+came from; the conversation itself is in Kompan's dane-kompan/gry/<id>/), so
+one file tells the story of making the game; a copy goes into the game.
 """
 
 from __future__ import annotations

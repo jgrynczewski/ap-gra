@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from kreator.ai import AI, configured
-from kreator.rozmowa import audio_of
+from kreator.wspolne import audio_of
 from engine import logs
 from tools import liczniki
 

@@ -1,6 +1,6 @@
 """Conversations with Kompan (docs/kompan.md).
 
-Like the creator's conversation (kreator/rozmowa.py): the AI says something
+Like the creator's old conversation (now the skill Gry): the AI says something
 and gives 2-4 answers, the code adds the fixed buttons; AP never waits for the
 AI (status "mysli", AP asks every second); WRÓĆ never asks the AI; the log has
 everything: every question, all the options, the chosen answer.
@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 from engine.log import Log
 from engine.screen import MAX_LINES, PARAGRAPH_GAP, text_lines
 from kreator.ai import AI, AICancelled, AIError, no_credit, out_of_credit
-from kreator.rozmowa import audio_of, new_id
+from kreator.wspolne import audio_of, new_id
 
 from .koszty import CONVERSATION, Costs
 from .skills import Outputs, SkillSettings, Skills

@@ -3,16 +3,14 @@
     uvicorn kreator.app:app --port 8767
 
 The ap-gra-kreator service: the only one with internet and the API key.
-Every request returns at once (well within the 10 s of AP's gra_client); the
-AI works in the background and AP asks for the conversation state.
+Every request returns at once (well within the 10 s of AP's gra_client).
 
-Conversations live in dane/rozmowy/<id>/ (log.jsonl - the full history,
-stan.json - the current state). The conversations of this run are kept in
-memory; after a restart AP starts a new conversation (the old logs stay).
-
-ROZPOCZNIJ hands the idea to the workshop (kreator/tworzenie.py): the game
-is made in the background in dane/zadania/<id>/ (the same id) and appears
-in dane/gry/ when ready. Unfinished games go on when the service starts.
+The idea of a game comes from Kompan (the skill Gry, kompan/skills/games.py,
+ablelab-plany #170; the old conversation here, /v1/kreator/rozmowy, is gone):
+POST /v1/kreator/zadania hands it to the workshop (kreator/tworzenie.py), the
+game is made in the background in dane/zadania/<id>/ (the id of the Kompan
+session) and appears in dane/gry/ when ready. Unfinished games go on when the
+service starts. The limit of games (kreator/limity.py) is kept here.
 """
 
 from __future__ import annotations
@@ -29,23 +27,19 @@ from pydantic import BaseModel, Field
 
 from .ai import AI, EFFORT, GAME_EFFORT, MODEL, configured
 from .limity import blocked
-from .rozmowa import (INTERFACE, TITLE_CHARS, ZATWIERDZONA, Conversation, ConversationError, audio_of,
-                      new_id)
+from .wspolne import INTERFACE, TITLE_CHARS, audio_of
 from .rysowanie import Painter
 from .tworzenie import Workshop
 from engine import logs
 from tools import liczniki
 
-LIMIT = "limit"  # POST /rozmowy: no conversation, the text says when the next game can be made
-
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("AP_GRA_DATA", ROOT / "dane"))
-CONVERSATIONS = DATA / "rozmowy"
-RECORDINGS = DATA / "nagrania"  # cache of the narrator's recordings of questions
+RECORDINGS = DATA / "nagrania"  # cache of the narrator's recordings of the board's texts
 MODELS = Path(os.environ.get("AP_GRA_MODELS", ROOT / "models"))
 AUDIO_URL = "/v1/kreator/audio"
 RECORDING = re.compile(r"[0-9a-f]+\.wav")
-GAME_TASK = re.compile(r"[0-9a-z-]+")  # id of a conversation (rozmowa.new_id) - no paths
+GAME_TASK = re.compile(r"[0-9a-z-]+")  # id of a Kompan session (wspolne.new_id) - no paths
 
 
 def _narrator():
@@ -85,19 +79,12 @@ app = FastAPI(title="ap-gra-kreator", lifespan=lifespan)
 logs.log_requests(app, "kreator")
 app.state.ai = AI()
 app.state.narrator = _narrator()
-app.state.run = None  # tests: run the AI work synchronously
 # The drawing service (ap-gra-rysownik, no network) sees only dane/rysownik/
 app.state.workshop = Workshop(DATA, app.state.ai, app.state.narrator, painter=Painter(DATA / "rysownik"))
-conversations: dict[str, Conversation] = {}
 
 
 class NotFound(Exception):
     pass
-
-
-@app.exception_handler(ConversationError)
-def conversation_error(request: Request, error: ConversationError) -> JSONResponse:
-    return JSONResponse({"error": str(error)}, status_code=409)
 
 
 @app.exception_handler(NotFound)
@@ -105,79 +92,13 @@ def not_found(request: Request, error: NotFound) -> JSONResponse:
     return JSONResponse({"error": str(error)}, status_code=404)
 
 
-def _conversation(cid: str) -> Conversation:
-    found = conversations.get(cid)
-    if found is None:
-        raise NotFound(f"Nie ma rozmowy {cid!r}.")
-    return found
-
-
-class Answer(BaseModel):
-    opcja: int  # number of the option, from 1
-
-
 @app.get("/v1/kreator/health")
 def health() -> dict:
     narrator = app.state.narrator
     return {"ok": True, "ai": configured(), "nagrania": narrator is not None,
-            # Buttons of the conversation board, read in the narrator's voice
-            # (recorded with the first question)
+            # Texts of the games board, read in the narrator's voice (recorded at the start)
             "interface": {name: {"text": text, "audio": audio_of(narrator, text, AUDIO_URL)}
                           for name, text in INTERFACE.items()}}
-
-
-def limit_view(text: str) -> dict:
-    """No conversation: the limit of games is used up (kreator/limity.py).
-    AP reads the text and goes back to the games."""
-    narrator = app.state.narrator
-    if narrator is not None:
-        try:
-            narrator.recording(text)  # a second or two, then from the cache
-        except Exception as error:  # noqa: BLE001 - AP reads with its own voice then
-            log.warning("recording failed chars=%s kind=%s", len(text), type(error).__name__)
-    return {"id": "", "status": LIMIT, "tekst": text, "audio": audio_of(narrator, text, AUDIO_URL),
-            "opcje": [], "mozna_wrocic": False, "pytanie_nr": 0, "tytul": ""}
-
-
-@app.post("/v1/kreator/rozmowy")
-def start() -> dict:
-    used_up = blocked(app.state.workshop.views())
-    if used_up:
-        return limit_view(used_up)
-    kwargs = {"run": app.state.run} if app.state.run else {}
-    conversation = Conversation(CONVERSATIONS / new_id(), app.state.ai, app.state.narrator,
-                                AUDIO_URL, **kwargs)
-    conversations[conversation.id] = conversation
-    conversation.start()
-    return conversation.view()
-
-
-@app.get("/v1/kreator/rozmowy/{cid}")
-def state(cid: str) -> dict:
-    return _conversation(cid).view()
-
-
-@app.post("/v1/kreator/rozmowy/{cid}/odpowiedz")
-def answer(cid: str, body: Answer) -> dict:
-    conversation = _conversation(cid)
-    conversation.answer(body.opcja)
-    if conversation.status == ZATWIERDZONA:
-        app.state.workshop.add(conversation.id, conversation.idea())
-    return conversation.view()
-
-
-@app.post("/v1/kreator/rozmowy/{cid}/wroc")
-def back(cid: str) -> dict:
-    conversation = _conversation(cid)
-    conversation.back()
-    return conversation.view()
-
-
-@app.post("/v1/kreator/rozmowy/{cid}/przerwij")
-def stop(cid: str) -> dict:
-    conversation = _conversation(cid)
-    conversation.stop()
-    return conversation.view()
 
 
 class Idea(BaseModel):
