@@ -434,6 +434,8 @@ INTERFACE = {
     "wroc": "Wróć",
     "zakoncz": "Zakończ",
     "mysle": "Myślę...",
+    # Every 10 s while thinking, so the user does not go back thinking nothing happens (ablelab-plany #164)
+    "jeszcze_chwila": "Jeszcze chwila...",
     "wybrales": "Twój wybór:",
     "blad": "Coś poszło nie tak. Wróć albo zakończ.",
     "brak_internetu": "Nie mam połączenia z internetem. Za chwilę spróbuj jeszcze raz: Wróć albo zakończ.",
