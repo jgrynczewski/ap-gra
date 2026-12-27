@@ -119,19 +119,23 @@ def limit() -> dict:
     return {"wolno": not used_up, "tekst": used_up}
 
 
+_ordering = threading.Lock()  # the check of the limit and adding the game: one order at a time
+
+
 @app.post("/v1/kreator/zadania")
 def order(body: Idea) -> JSONResponse:
     """ROZPOCZNIJ in Kompan: the game goes to the workshop. The same id again
     returns the game already being made (Kompan may repeat after an error);
     a used-up limit - 409 with the text for the user, nothing is made."""
-    task = app.state.workshop.get(body.id)
-    if task is None:
-        used_up = blocked(app.state.workshop.views())
-        if used_up:
-            return JSONResponse({"error": used_up, "limit": True}, status_code=409)
-        idea = {"tytul": body.tytul.strip(), "streszczenie": body.streszczenie.strip(),
-                "rozmowa": body.rozmowa}
-        task = app.state.workshop.add(body.id, idea)
+    with _ordering:
+        task = app.state.workshop.get(body.id)
+        if task is None:
+            used_up = blocked(app.state.workshop.views())
+            if used_up:
+                return JSONResponse({"error": used_up, "limit": True}, status_code=409)
+            idea = {"tytul": body.tytul.strip(), "streszczenie": body.streszczenie.strip(),
+                    "rozmowa": body.rozmowa}
+            task = app.state.workshop.add(body.id, idea)
     return JSONResponse(task.view())
 
 

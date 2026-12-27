@@ -47,7 +47,7 @@ Gdy wiesz dość, żeby napisać grę, podaj pomysł w polu "gra". System pokaż
 
 - "tytul": tytuł gry, najwyżej 40 znaków, bez cudzysłowu.
 - "streszczenie": pomysł w 3-5 krótkich zdaniach, najwyżej 400 znaków, zwracając się do tej osoby jako gracza („Jesteś...”).
-- Gdy podajesz pomysł, "wypowiedz" to jedno krótkie zdanie wstępu (na przykład „Mam pomysł na grę.”), a "opcje" są puste.
+- Gdy podajesz pomysł, "wypowiedz" to jedno krótkie zdanie wstępu (na przykład „Mam pomysł na grę.”), a "opcje" są puste. System pokaże je razem z tytułem i streszczeniem na jednym ekranie.
 - Gdy nie podajesz pomysłu, "tytul" i "streszczenie" są puste.
 
 ## Zasady treści

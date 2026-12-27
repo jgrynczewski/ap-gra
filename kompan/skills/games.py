@@ -29,7 +29,7 @@ from typing import Callable
 from kreator.ai import AI
 from kreator.wspolne import new_id
 
-from ..rozmowa import (NO_POEM, NO_PROPOSAL, NO_SKILL, PRZEKAZ, PYTANIE, SCHEMA, TEXT_LINES,
+from ..rozmowa import (MAX_LINES, NO_POEM, NO_PROPOSAL, NO_SKILL, PRZEKAZ, PYTANIE, SCHEMA, TEXT_LINES,
                        ConversationError, problems, text_lines)
 from ..skrzynka import NEXT
 from .base import Work
@@ -43,7 +43,10 @@ DESCRIPTION = "Wymyślanie gry przygodowej, którą potem program sam zrobi."
 # The answer the conversation adds when its AI proposes a game (field "skill")
 OFFER = "Zróbmy z tego grę"
 # The conversation's AI must not add an answer like this itself: only the system does
-OWN_OFFER = re.compile(r"\b(?:zr[oó]b\w*|stw[oó]rz\w*|wymy[sś]l\w*)\b.*\bgr(?:a|ę|y|ze|ą)\b", re.I)
+# (a proposal to make a game: the verb right before "grę", e.g. "Zróbmy z tego grę", "Wymyślmy nową grę";
+# not every mention of a game, e.g. "Zróbmy quiz o tej grze")
+OWN_OFFER = re.compile(r"\b(?:zr[oó]b\w*|stw[oó]rz\w*|wymy[sś]l\w*)\s+(?:z\s+tego\s+|o\s+tym\s+|\w+\s+)?gr[eę]\b",
+                       re.I)
 PROMPT = (Path(__file__).resolve().parent.parent / "prompty" / "gry.md").read_text(encoding="utf-8")
 # The defaults in the code (AP_KOMPAN_GRY_MODEL / _LIMIT_USD change them)
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -70,7 +73,7 @@ NOTHING_ELSE = {"zapamietaj": [], "pora_na_przeglad": False, "nieaktualne": [], 
                 "przekaz": NO_PROPOSAL, "szukaj": {"opcja": "", "zapytanie": ""}, "o_osobe": False,
                 "podsumowanie": False, "letter": False, "skill": NO_SKILL, "wiersz": NO_POEM}
 GAME_TITLE_CHARS = 40  # kreator/wspolne.py TITLE_CHARS: the tile on the games board
-SUMMARY_CHARS = 500
+SUMMARY_CHARS = 400  # as in the prompt; the whole idea screen must fit too (idea_problems)
 
 # The first message to the AI
 NEW_OPENING = "Ta osoba chce wymyślić nową grę. Zapytaj krótko, jaka ma być."
@@ -93,7 +96,9 @@ GAME_ORDERED = " (Gra „{}” się tworzy, będzie na planszy gier.)"
 GAME_NOT_MADE = " (Gra nie powstała.)"
 
 # Fixed texts recorded at the start of the service (kompan/app.py)
-INTERFACE = {"gry_zrobmy_z_tego": OFFER, "gry_rozpocznij": ROZPOCZNIJ, "gry_inny_pomysl": INNY_POMYSL}
+INTERFACE = {"gry_zrobmy_z_tego": OFFER, "gry_rozpocznij": ROZPOCZNIJ, "gry_inny_pomysl": INNY_POMYSL,
+             "gry_sprobuj": RETRY, "gry_wroc_do_pomyslu": BACK_TO_IDEA, "gry_nie_przekazana": NOT_PASSED,
+             "gry_brak_kreatora": NO_KREATOR}
 
 NOTICE = "gra_info"  # a screen of the code (made, not passed, limit) - AP shows it like "przekaz"
 LIMIT_CHECK_S = 300  # the creator's limit for offering the skill: asked at most every 5 minutes
@@ -165,9 +170,17 @@ def idea_problems(answer: dict) -> list[str]:
         found.append(f"tytuł gry musi mieć od 1 do {GAME_TITLE_CHARS} znaków")
     if not 1 <= len(game["streszczenie"].strip()) <= SUMMARY_CHARS:
         found.append(f"streszczenie gry musi mieć od 1 do {SUMMARY_CHARS} znaków")
+    elif text_lines(idea_text(answer)) > MAX_LINES:
+        found.append("pomysł nie mieści się na ekranie - skróć streszczenie")
     if not answer["tytul_rozmowy"].strip():
         found.append("brak tytułu rozmowy")
     return found
+
+
+def idea_text(answer: dict) -> str:
+    """The idea screen: the AI's short intro, the title and the summary."""
+    game = answer["gra"]
+    return f"{answer['wypowiedz'].strip()}\n\n{game['tytul'].strip()}\n\n{game['streszczenie'].strip()}"
 
 
 def _has_idea(answer: dict | None) -> bool:
@@ -189,6 +202,7 @@ class GameSession(SkillSession):
         super().__init__(directory, kompan, games)
         self.setup.setdefault("notice", None)
         self._last_idea = NO_GAME  # the idea in the AI's last answer (set by _ask_ai, read by _valid_answer)
+        self._pending_order: dict | None = None  # ROZPOCZNIJ: asked of the creator outside the lock
 
     def begin(self, opening: str, back_to: str = "", closed: str = "") -> None:
         """closed - the text when no game can be made now (limit, no creator):
@@ -199,6 +213,7 @@ class GameSession(SkillSession):
                                                              "koniec": GAME_NOT_MADE}}
                 self.status = NOTICE
                 self.log.write("gry_start", powrot=back_to, zamkniete=closed)
+                self._record([closed])  # a second or two, then from the cache (as the creator did)
                 self._save()
                 return
             self._begin(opening, back_to)
@@ -217,7 +232,7 @@ class GameSession(SkillSession):
         answer = super()._valid_answer(cancelled=cancelled)
         answer["gra"] = dict(self._last_idea)
         if _has_idea(answer):
-            self._record([self._idea_text(answer), ROZPOCZNIJ, INNY_POMYSL])
+            self._record([idea_text(answer), ROZPOCZNIJ, INNY_POMYSL])
         return answer
 
     # --- the idea and ROZPOCZNIJ (no AI) ------------------------------------------
@@ -228,36 +243,47 @@ class GameSession(SkillSession):
             return self.steps[-1]["ai"]["gra"]
         return None
 
-    @staticmethod
-    def _idea_text(answer: dict) -> str:
-        return f"{answer['gra']['tytul']}\n\n{answer['gra']['streszczenie']}"
-
     def _choices(self) -> list[dict]:
         """What the person chose on the way, for making the game."""
         return [{"pytanie": step["ai"]["wypowiedz"], "odpowiedz": step["gra_wybor"]}
                 for step in self.steps if step.get("wybor") and step.get("gra_wybor")]
 
-    def _order(self) -> None:
+    def _order_later(self) -> None:
+        """ROZPOCZNIJ or RETRY (under the lock): the creator is asked after the
+        lock is let go (answer), so AP's state requests do not wait for it."""
         idea = self._idea() or self.setup["notice"]["idea"]
-        result, text = self.owner.kreator.order(self.id, {
-            "tytul": idea["tytul"], "streszczenie": idea["streszczenie"], "rozmowa": self._choices()})
-        self.log.write("gry_zlecenie", wynik=result, tytul=idea["tytul"])
+        self._pending_order = {"tytul": idea["tytul"], "streszczenie": idea["streszczenie"],
+                               "rozmowa": self._choices()}
+
+    def answer(self, number: int) -> None:
+        self._pending_order = None
+        super().answer(number)
+        order, self._pending_order = self._pending_order, None
+        if order is None:
+            return
+        result, text = self.owner.kreator.order(self.id, order)  # outside the lock: up to a few seconds
+        notice = self._notice_after(order, result, text)
+        self._record([notice["tekst"], *notice["przyciski"]])
+        with self._lock:
+            self.log.write("gry_zlecenie", wynik=result, tytul=order["tytul"])
+            self.setup["notice"] = notice
+            self.status = NOTICE
+            self._save()
+
+    @staticmethod
+    def _notice_after(idea: dict, result: str, text: str) -> dict:
         if result == "ok":
-            notice = {"tekst": MAKING.format(idea["tytul"]), "przyciski": [NEXT],
-                      "koniec": GAME_ORDERED.format(idea["tytul"])}
-        elif result == "limit":
-            notice = {"tekst": text, "przyciski": [NEXT], "koniec": GAME_NOT_MADE}
-        else:
-            notice = {"tekst": NOT_PASSED, "przyciski": [RETRY, BACK_TO_IDEA], "idea": idea}
-        self.setup["notice"] = notice
-        self.status = NOTICE
-        self._record([notice["tekst"]])
-        self._save()
+            return {"tekst": MAKING.format(idea["tytul"]), "przyciski": [NEXT],
+                    "koniec": GAME_ORDERED.format(idea["tytul"])}
+        if result == "limit":
+            return {"tekst": text, "przyciski": [NEXT], "koniec": GAME_NOT_MADE}
+        return {"tekst": NOT_PASSED, "przyciski": [RETRY, BACK_TO_IDEA],
+                "idea": {k: idea[k] for k in ("tytul", "streszczenie")}}
 
     def _notice_answer(self, chosen: str) -> None:
         notice = self.setup["notice"]
         if chosen == RETRY:
-            self._order()
+            self._order_later()
         elif chosen == BACK_TO_IDEA:
             self.setup["notice"] = None
             self.status = PYTANIE
@@ -282,7 +308,7 @@ class GameSession(SkillSession):
                     raise ConversationError(f"Nie ma opcji {number}.")
                 self.log.write("odpowiedz_uzytkownika", numer=number, tekst=options[number - 1])
                 if options[number - 1] == ROZPOCZNIJ:
-                    self._order()
+                    self._order_later()
                 else:
                     self._tell(OTHER_IDEA)
                 return
@@ -303,7 +329,7 @@ class GameSession(SkillSession):
         if self.status == NOTICE:
             return self.setup["notice"]["tekst"]
         if self._idea() is not None:
-            return self._idea_text(self.steps[-1]["ai"])
+            return idea_text(self.steps[-1]["ai"])
         return super()._text()
 
     def _answers(self) -> list[str]:
@@ -344,6 +370,7 @@ class GamesSkill:
         self._sessions: dict[str, GameSession] = {}
         self._limit_lock = threading.Lock()
         self._limit: tuple[float, bool] | None = None  # (when asked, a game may be made)
+        self._asking = False  # the creator's limit is being asked in the background
 
     def get(self, sid: str) -> GameSession | None:
         with self.kompan._lock:
@@ -356,6 +383,11 @@ class GamesSkill:
         """STWÓRZ GRĘ (no context) or "Zróbmy z tego grę" (context: "sentences",
         "back_to"). The creator's limit is asked first: used up - only its text."""
         context = context or {}
+        if not context:
+            unfinished = self.latest_from_board()
+            if unfinished is not None:
+                unfinished.come_back()  # after a restart in the middle of the AI work: asked again
+                return unfinished
         allowed, text = self.kreator.limit()
         with self._limit_lock:
             self._limit = (self.clock(), allowed)
@@ -368,15 +400,41 @@ class GamesSkill:
                           closed="" if allowed else (text or NO_KREATOR))
             return session
 
+    def latest_from_board(self, look_at: int = 5) -> GameSession | None:
+        """The newest idea started with STWÓRZ GRĘ (not from a conversation)
+        and left half way (ZAKOŃCZ, the computer turned off): STWÓRZ GRĘ goes
+        on with it, the paid answers are not lost. Only the newest few are read."""
+        newest = sorted((d.name for d in self.directory.iterdir() if (d / "stan.json").is_file()), reverse=True)
+        for sid in newest[:look_at]:
+            session = self.get(sid)
+            if (session is not None and session.steps and session.status not in (END, NOTICE)
+                    and not session.setup.get("back_to")):
+                return session
+        return None
+
     def available(self) -> bool:
-        """Offered only within its own cost limit and while a game may be made
-        (the creator's limit, asked at most every few minutes)."""
+        """Offered only within its own cost limit and while a game may be made.
+        The creator's limit is asked at most every few minutes, in the
+        background (this runs under the conversation's lock): until the first
+        answer the skill is not offered."""
         if self.kompan.costs.over_limit(GAMES):
             return False
         with self._limit_lock:
-            if self._limit is None or self.clock() - self._limit[0] >= LIMIT_CHECK_S:
-                self._limit = (self.clock(), self.kreator.limit()[0])
-            return self._limit[1]
+            ask = not self._asking and (self._limit is None or self.clock() - self._limit[0] >= LIMIT_CHECK_S)
+            self._asking = self._asking or ask
+        if ask:
+            self.kompan.run(self._ask_limit)  # a thread (in the tests: at once)
+        with self._limit_lock:
+            return bool(self._limit and self._limit[1])
+
+    def _ask_limit(self) -> None:
+        try:
+            allowed = self.kreator.limit()[0]
+        finally:
+            with self._limit_lock:
+                self._asking = False
+        with self._limit_lock:
+            self._limit = (self.clock(), allowed)
 
     def offer_problems(self, offer: dict) -> list[str]:
         return [] if 1 <= len(offer["sentences"].strip()) <= SENTENCES_CHARS else [OFFER_SENTENCES]

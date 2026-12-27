@@ -119,7 +119,7 @@ class IdeaTest(unittest.TestCase):
 
     def test_the_idea_then_rozpocznij_hands_it_to_the_creator(self):
         kompan, client, kreator, session, view = self._to_the_idea()
-        self.assertEqual(view["tekst"], f"{IDEA[0]}\n\n{IDEA[1]}")
+        self.assertEqual(view["tekst"], f"{READY['wypowiedz']}\n\n{IDEA[0]}\n\n{IDEA[1]}")
         self.assertEqual((texts(view["opcje"]), view["stale"]), ([ROZPOCZNIJ, INNY_POMYSL], []))
         view = choose(session, ROZPOCZNIJ)
         self.assertEqual(kreator.orders, [(session.id, {
@@ -135,7 +135,7 @@ class IdeaTest(unittest.TestCase):
         kompan, client, kreator, session, view = self._to_the_idea(OTHER)
         view = choose(session, INNY_POMYSL)
         self.assertIn("Inny pomysł", told(client))
-        self.assertTrue(view["tekst"].startswith("Zamek w chmurach"))
+        self.assertIn("Zamek w chmurach", view["tekst"])
         self.assertEqual(kreator.orders, [])
 
     def test_only_real_choices_go_to_the_creator(self):
@@ -178,6 +178,19 @@ class IdeaTest(unittest.TestCase):
         self.assertIn("przy pomyśle opcje mają być puste", told(client))
         self.assertEqual(texts(session.view()["opcje"]), [ROZPOCZNIJ, INNY_POMYSL])
 
+    def test_an_idea_too_long_for_the_screen_is_corrected(self):
+        long = game("Mam pomysł na grę.", idea=(IDEA[0], "\n".join(["Jesteś robotem."] * 12)))  # 12 lines
+        kompan, client, _ = with_kreator(long, READY)
+        kompan.game_skill.start()
+        self.assertIn("nie mieści się na ekranie", told(client))
+
+    def test_rozpocznij_does_not_hold_the_lock_while_the_creator_answers(self):
+        kompan, client, kreator, session, view = self._to_the_idea()
+        held = []
+        kreator.order = lambda tid, idea: (held.append(session._lock._is_owned()), ("ok", ""))[1]
+        choose(session, ROZPOCZNIJ)
+        self.assertEqual(held, [False])
+
     def test_the_session_is_read_again_after_a_restart(self):
         kompan, client, kreator, session, view = self._to_the_idea()
         choose(session, ROZPOCZNIJ)
@@ -185,6 +198,33 @@ class IdeaTest(unittest.TestCase):
         restored = again.session(session.id)
         self.assertIsInstance(restored, GameSession)
         self.assertEqual(restored.view()["tekst"], MAKING.format(IDEA[0]))
+
+
+class FromTheBoardTest(unittest.TestCase):
+    def test_stworz_gre_goes_on_with_an_idea_left_half_way(self):
+        kompan, client, kreator = with_kreator(QUESTION, QUESTION)
+        first = kompan.game_skill.start()
+        choose(first, "Kosmiczna przygoda")  # ZAKOŃCZ here: nothing ends
+        again = kompan.game_skill.start()
+        self.assertIs(again, first)
+        self.assertEqual(len(client.calls), 2)  # nothing asked again
+        self.assertEqual(kreator.asked, 1)
+
+    def test_a_finished_idea_is_not_gone_on_with(self):
+        kompan, client, kreator = with_kreator(QUESTION, READY, QUESTION)
+        first = kompan.game_skill.start()
+        choose(first, "Kosmiczna przygoda")
+        choose(first, ROZPOCZNIJ)
+        choose(first, NEXT)
+        self.assertIsNot(kompan.game_skill.start(), first)
+
+
+class OwnOfferTest(unittest.TestCase):
+    def test_only_a_proposal_to_make_a_game(self):
+        for text in ("Zróbmy z tego grę", "Wymyślmy nową grę", "Stwórzmy grę o tym", "zrób grę"):
+            self.assertTrue(games.OWN_OFFER.search(text), text)
+        for text in ("Zróbmy quiz o tej grze", "Zrób przerwę, gdy Kuba gra na gitarze", "Lubię tę grę"):
+            self.assertFalse(games.OWN_OFFER.search(text), text)
 
 
 class FromConversationTest(unittest.TestCase):
