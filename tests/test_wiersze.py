@@ -283,7 +283,8 @@ class OwnWritingTest(unittest.TestCase):
         for text in ("Wysłuchajmy wiadomości z radia", "Napiszmy coś o listopadzie", "Wyślij wiadomość do Kuby",
                      "Wysłuchaj listy przebojów", "Opowiedz o liście z dzieciństwa", "Co Ania pisze w mailu?",
                      "Sprawdź, czy mail został wysłany", "Nie mail, napiszmy wiersz", "Mail? Nie, napiszmy wiersz",
-                     "Może Ania napisze maila wieczorem?", "Ania chciała wysłać list?"):
+                     "Może Ania napisze maila wieczorem?", "Ania chciała wysłać list?", "Ania może napisać list",
+                     "Kuba nie może wysłać maila", "czy ona może napisać list"):
             self.assertFalse(WRITE_LETTER.search(text), text)
 
     def test_the_poem_pattern_only_for_writing_a_poem(self):
