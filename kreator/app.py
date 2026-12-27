@@ -25,11 +25,12 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .ai import AI, EFFORT, GAME_EFFORT, MODEL, configured
 from .limity import blocked
-from .rozmowa import INTERFACE, ZATWIERDZONA, Conversation, ConversationError, audio_of, new_id
+from .rozmowa import (INTERFACE, TITLE_CHARS, ZATWIERDZONA, Conversation, ConversationError, audio_of,
+                      new_id)
 from .rysowanie import Painter
 from .tworzenie import Workshop
 from engine import logs
@@ -177,6 +178,40 @@ def stop(cid: str) -> dict:
     conversation = _conversation(cid)
     conversation.stop()
     return conversation.view()
+
+
+class Idea(BaseModel):
+    """An approved idea from Kompan's skill Gry (kompan/skills/games.py):
+    the same as conversation.idea() after ROZPOCZNIJ, with the id of the
+    Kompan session (one session = one game)."""
+    id: str = Field(pattern=f"^{GAME_TASK.pattern}$", max_length=40)
+    tytul: str = Field(min_length=1, max_length=TITLE_CHARS)
+    streszczenie: str = Field(min_length=1, max_length=2000)
+    rozmowa: list[dict] = []
+
+
+@app.get("/v1/kreator/limit")
+def limit() -> dict:
+    """May a game be made now (kreator/limity.py)? Kompan asks before it
+    offers or starts the skill Gry; the text says when the next game can be made."""
+    used_up = blocked(app.state.workshop.views())
+    return {"wolno": not used_up, "tekst": used_up}
+
+
+@app.post("/v1/kreator/zadania")
+def order(body: Idea) -> JSONResponse:
+    """ROZPOCZNIJ in Kompan: the game goes to the workshop. The same id again
+    returns the game already being made (Kompan may repeat after an error);
+    a used-up limit - 409 with the text for the user, nothing is made."""
+    task = app.state.workshop.get(body.id)
+    if task is None:
+        used_up = blocked(app.state.workshop.views())
+        if used_up:
+            return JSONResponse({"error": used_up, "limit": True}, status_code=409)
+        idea = {"tytul": body.tytul.strip(), "streszczenie": body.streszczenie.strip(),
+                "rozmowa": body.rozmowa}
+        task = app.state.workshop.add(body.id, idea)
+    return JSONResponse(task.view())
 
 
 @app.get("/v1/kreator/gry")

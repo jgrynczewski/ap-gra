@@ -36,6 +36,7 @@ from .skills import SkillSettings, load_settings
 from .skills.letters import INTERFACE as LETTERS_INTERFACE, LETTERS
 from .skills.poems import DEFAULT_LIMIT_USD as POEMS_LIMIT_USD, DEFAULT_MODEL as POEMS_MODEL
 from .skills.poems import INTERFACE as POEMS_INTERFACE, POEMS
+from .skills import games
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("AP_KOMPAN_DATA", ROOT / "dane-kompan"))
@@ -52,6 +53,13 @@ INTERFACE.update(LETTERS_INTERFACE)
 # Wiersze: Opus and 2 USD a day by default (owner 2026-12-27), inside the limit of all
 POEMS_SETTINGS = load_settings(POEMS, SkillSettings(model=POEMS_MODEL, effort=EFFORT, limit_usd=POEMS_LIMIT_USD))
 INTERFACE.update(POEMS_INTERFACE)
+# Gry (#170): like Wiersze; the game is made by the creator on the compose network.
+# The test instance has no creator unless set (a test must not make games on the real board)
+GAMES_SETTINGS = load_settings(games.GAMES, SkillSettings(model=games.DEFAULT_MODEL, effort=EFFORT,
+                                                          limit_usd=games.DEFAULT_LIMIT_USD))
+KREATOR_URL = os.environ.get("AP_KOMPAN_KREATOR_URL",
+                             "" if os.environ.get("AP_KOMPAN_TEST") else games.DEFAULT_KREATOR_URL)
+INTERFACE.update(games.INTERFACE)
 # Looking something up on the internet: searches a day (0 - off) and the model
 # of the search (the same as the conversation unless set)
 SEARCH_LIMIT = int(os.environ.get("AP_KOMPAN_SZUKANIE_LIMIT", "10"))
@@ -116,18 +124,24 @@ log = logs.setup("kompan", model=MODEL, effort=EFFORT, limit_usd=LIMIT_USD,
                  conversation_limit_usd=CONVERSATION_SETTINGS.limit_usd, search_limit=SEARCH_LIMIT,
                  letters_model=LETTERS_SETTINGS.model, letters_limit_usd=LETTERS_SETTINGS.limit_usd,
                  poems_model=POEMS_SETTINGS.model, poems_limit_usd=POEMS_SETTINGS.limit_usd,
+                 games_model=GAMES_SETTINGS.model, games_limit_usd=GAMES_SETTINGS.limit_usd,
+                 kreator=bool(KREATOR_URL),
                  ai=configured(), mail=GMAIL.configured(), test=TEST)
 app = FastAPI(title="ap-gra-kompan", lifespan=lifespan)
 logs.log_requests(app, "kompan")
 COSTS = Costs(DATA / "koszty.jsonl", LIMIT_USD, skill_limits={
     skill: settings.limit_usd for skill, settings in ((CONVERSATION, CONVERSATION_SETTINGS),
-                                                      (LETTERS, LETTERS_SETTINGS), (POEMS, POEMS_SETTINGS))
+                                                      (LETTERS, LETTERS_SETTINGS), (POEMS, POEMS_SETTINGS),
+                                                      (games.GAMES, GAMES_SETTINGS))
     if settings.limit_usd is not None})
 app.state.kompan = Kompan(DATA, AI(model=MODEL, effort=EFFORT), _narrator(), AUDIO_URL, LIMIT_USD, costs=COSTS,
                           conversation_settings=CONVERSATION_SETTINGS, letters_settings=LETTERS_SETTINGS,
                           letters_ai=AI(model=LETTERS_SETTINGS.model, effort=LETTERS_SETTINGS.effort),
                           poems_settings=POEMS_SETTINGS,
                           poems_ai=AI(model=POEMS_SETTINGS.model, effort=POEMS_SETTINGS.effort),
+                          games_settings=GAMES_SETTINGS,
+                          games_ai=AI(model=GAMES_SETTINGS.model, effort=GAMES_SETTINGS.effort),
+                          kreator_url=KREATOR_URL,
                           send=GMAIL if GMAIL.configured() else None,
                           fetch=INBOX if GMAIL.configured() else None,
                           search_limit=SEARCH_LIMIT, search_ai=AI(model=SEARCH_MODEL, effort=EFFORT))
@@ -293,7 +307,7 @@ class Start(BaseModel):
     wiersz: str = ""
     cel: Literal["", "wyslij"] = ""
     # A skill other than the conversation: "listy" - NAPISZ LIST (docs/kompan.md -> Listy)
-    umiejetnosc: Literal["", "rozmowa", "listy"] = ""
+    umiejetnosc: Literal["", "rozmowa", "listy", "gry"] = ""
 
 
 @app.post("/v1/kompan/rozmowy")
@@ -301,6 +315,8 @@ def start(body: Start | None = None) -> dict:
     kompan = app.state.kompan
     if body is not None and body.umiejetnosc == LETTERS:
         return kompan.letters.start().view()
+    if body is not None and body.umiejetnosc == games.GAMES:
+        return kompan.game_skill.start().view()  # STWÓRZ GRĘ on the games board
     if body is None or not body.wiersz:
         return kompan.new().view()
     if body.wiersz == "nowy":

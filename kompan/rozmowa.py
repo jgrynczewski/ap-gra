@@ -766,7 +766,9 @@ class Kompan:
                  search_limit: int = 0, search_ai: AI | None = None,
                  conversation_settings: SkillSettings | None = None,
                  letters_settings: SkillSettings | None = None, letters_ai: AI | None = None,
-                 poems_settings: SkillSettings | None = None, poems_ai: AI | None = None):
+                 poems_settings: SkillSettings | None = None, poems_ai: AI | None = None,
+                 games_settings: SkillSettings | None = None, games_ai: AI | None = None,
+                 kreator_url: str = ""):
         self.data = data
         self.ai = ai
         self.narrator = narrator  # tools.nagraj.Narrator or None (no recordings)
@@ -794,6 +796,7 @@ class Kompan:
         # Skills and outputs (docs/kompan.md -> Umiejętności)
         from .skills.letters import LETTERS, LettersSkill  # they are built on Conversation (below)
         from .skills.poems import DEFAULT_LIMIT_USD, DEFAULT_MODEL, POEMS, PoemsSkill
+        from .skills import games
 
         conversation_settings = conversation_settings or SkillSettings(
             model=getattr(ai, "model", ""), effort=getattr(ai, "effort", ""))
@@ -811,7 +814,16 @@ class Kompan:
                                   effort=poems_settings.effort)
         poems_ai.on_usage = self.costs.for_skill(POEMS)
         self.poem_skill = PoemsSkill(self, poems_settings, poems_ai)
-        self.skills = Skills([ConversationSkill(self, conversation_settings), self.letters, self.poem_skill])
+        # Gry: the same defaults as Wiersze (AP_KOMPAN_GRY_*); the game is made by the creator (kreator_url,
+        # "" - no games: never offered, STWÓRZ GRĘ only says so)
+        games_settings = games_settings or SkillSettings(games.DEFAULT_MODEL, conversation_settings.effort,
+                                                         games.DEFAULT_LIMIT_USD)
+        games_ai = games_ai or AI(client=getattr(ai, "_client", None), model=games_settings.model,
+                                  effort=games_settings.effort)
+        games_ai.on_usage = self.costs.for_skill(games.GAMES)
+        self.game_skill = games.GamesSkill(self, games_settings, games_ai, games.Kreator(kreator_url))
+        self.skills = Skills([ConversationSkill(self, conversation_settings), self.letters, self.poem_skill,
+                              self.game_skill])
         self.outputs = Outputs([SendOutput(self.outbox, self.people.user), SaveOutput(self.poems)])
         self.state = State(data, self.state_sources())
         self.conversations_dir = data / "rozmowy"
@@ -893,7 +905,7 @@ class Kompan:
 
     def session(self, sid: str):
         """A conversation or a session of a skill (a letter, a poem) by its id; None - none."""
-        return self.get(sid) or self.letters.get(sid) or self.poem_skill.get(sid)
+        return self.get(sid) or self.letters.get(sid) or self.poem_skill.get(sid) or self.game_skill.get(sid)
 
     def message_people(self) -> list[str]:
         """Who the AI may propose; nobody without the mail account."""

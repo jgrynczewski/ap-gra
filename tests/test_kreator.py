@@ -368,6 +368,40 @@ class KreatorApiTest(unittest.TestCase):
         self.assertEqual(view["tekst"], "Dzisiejsza gra już powstała. Następną stworzymy jutro.")
         self.assertEqual(self.client_ai.calls, [])  # nothing asked - the limit costs nothing
 
+    def test_idea_from_kompan(self):
+        from unittest import mock
+        idea = {"id": "20261227-150000-ab12", "tytul": "Robot w kosmosie",
+                "streszczenie": "Mały robot szuka drogi do domu.",
+                "rozmowa": [{"pytanie": "Gdzie?", "odpowiedz": "W kosmosie"}]}
+        added = []
+        task = mock.Mock(view=lambda: {"id": idea["id"], "status": "w_toku"})
+        with mock.patch.object(app.state.workshop, "views", return_value=[]), \
+                mock.patch.object(app.state.workshop, "get", side_effect=[None, task]), \
+                mock.patch.object(app.state.workshop, "add",
+                                  side_effect=lambda tid, i: added.append((tid, i)) or task):
+            self.assertEqual(self.client.get("/v1/kreator/limit").json(), {"wolno": True, "tekst": ""})
+            response = self.client.post("/v1/kreator/zadania", json=idea)
+            self.assertEqual((response.status_code, response.json()["status"]), (200, "w_toku"))
+            # Again (Kompan repeats after an error): the same game, nothing new
+            self.assertEqual(self.client.post("/v1/kreator/zadania", json=idea).status_code, 200)
+        self.assertEqual(added, [(idea["id"], {k: idea[k] for k in ("tytul", "streszczenie", "rozmowa")})])
+        self.assertEqual(self.client_ai.calls, [])
+
+    def test_idea_from_kompan_over_the_limit_and_wrong(self):
+        from unittest import mock
+        idea = {"id": "20261227-150000-ab12", "tytul": "Robot", "streszczenie": "Robot."}
+        with mock.patch.object(app.state.workshop, "get", return_value=None), \
+                mock.patch.object(app.state.workshop, "add") as add, \
+                mock.patch("kreator.app.blocked", return_value="Dzisiejsza gra już powstała."):
+            self.assertEqual(self.client.get("/v1/kreator/limit").json(),
+                             {"wolno": False, "tekst": "Dzisiejsza gra już powstała."})
+            response = self.client.post("/v1/kreator/zadania", json=idea)
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json(), {"error": "Dzisiejsza gra już powstała.", "limit": True})
+            for wrong in ({**idea, "id": "../x"}, {**idea, "tytul": ""}, {**idea, "tytul": "x" * 41}):
+                self.assertEqual(self.client.post("/v1/kreator/zadania", json=wrong).status_code, 422)
+        add.assert_not_called()
+
     def test_errors_and_health(self):
         self.assertEqual(self.client.get("/v1/kreator/rozmowy/nie_ma").status_code, 404)
         self.assertEqual(self.client.get("/v1/kreator/audio/abc.wav").status_code, 404)
