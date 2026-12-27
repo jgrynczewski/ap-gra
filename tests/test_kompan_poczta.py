@@ -14,9 +14,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from kompan.poczta import (CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAITING, Checker, Inbox,  # noqa: E402
-                           attachments_text, html_text, mail_lines, no_reply, parse, parts, quote_history,
-                           sender_confirmed, strip_quotes, title_of)
+from kompan.poczta import (AD_TOPIC, CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAITING,  # noqa: E402
+                           Checker, Inbox, attachments_text, html_text, mail_lines, no_reply, parse, parts,
+                           quote_history, sender_confirmed, strip_quotes, title_of)
 from kompan.rozmowa import (CZYTANIE, LETTER_LATER, NEXT as GO_ON, NOBODY, PRZEKAZ, PYTANIE, SEND,  # noqa: E402
                             THATS_ALL, YES, ZMIEN_TEMAT, asks_for_mail, mail_refusal)
 from kompan.skills.letters import (END, LETTER_GO_ON, NEW_LETTER, QUESTION, REQUEST,  # noqa: E402
@@ -471,6 +471,96 @@ class FakeGmail:
 
     def search(self, *args):
         raise AssertionError("no UNSEEN search - old mail is never taken")
+
+
+ABLELAB = "ablelab.contact@gmail.com"
+ABLELAB_OK = ("mx.google.com; dkim=pass header.i=@gmail.com; spf=pass smtp.mailfrom=ablelab.contact@gmail.com; "
+              "dmarc=pass")
+
+
+def ad_mail(sender=ABLELAB, auth=ABLELAB_OK, reply_to='"Anna Nowak" <anna@example.org>', ad="muzyka",
+            body="Gram na gitarze i chętnie spróbuję.", subject="Odpowiedź na ogłoszenie: Szukam kogoś do muzyki"):
+    """A reply to an ad as the server sends it (wicero functions/ads_api.py)."""
+    headers = {}
+    if reply_to:
+        headers["Reply-To"] = reply_to
+    if ad:
+        headers["X-AbleLab-Ad"] = ad
+    return mail(sender=sender, name="AbleLab", subject=subject, body=body, auth=auth, headers=headers,
+                message_id=f"<{abs(hash((sender, reply_to, ad, auth, body)))}@ablelab>")
+
+
+class AdReplyTest(unittest.TestCase):
+    """A reply to the user's ad comes from the AbleLab mailbox with the person
+    in Reply-To (ablelab-plany watki/ogloszenia.md): shown as that person."""
+
+    def test_the_real_reply(self):
+        found = parse(ad_mail())
+        self.assertEqual((found["adres"], found["nazwa"], found["ogloszenie"], found["potwierdzony"]),
+                         ("anna@example.org", "Anna Nowak", "muzyka", False))
+        kompan, _, _ = setup()
+        message = kompan.correspondence.receive(ad_mail())
+        self.assertEqual((message["osoba"], message["email"], message["z_listy"], message["nowa_osoba"],
+                          message["ogloszenie"], message["temat"]),
+                         ("Anna Nowak", "anna@example.org", False, True, "muzyka", AD_TOPIC))
+        self.assertIn("Pisze Anna Nowak, ", pages(message)[0])
+        self.assertIn("Temat: Odpowiedź na Twoje ogłoszenie. To nowa osoba, nie ma jej na Twojej liście.",
+                      pages(message)[0])
+        self.assertEqual(entry_news(kompan.correspondence, [message]),
+                         "Masz nową wiadomość. Pisze Anna Nowak, odpowiedź na Twoje ogłoszenie.")
+        self.assertEqual(kompan.correspondence.announcements(False),
+                         ["Masz nową wiadomość. Pisze Anna Nowak, odpowiedź na Twoje ogłoszenie. "
+                          "Przeczytasz ją w Kompanie."])
+        # Not added to the list
+        self.assertIsNone(kompan.people.by_address("anna@example.org"))
+        log = [json.loads(line) for line in (kompan.data / "poczta.jsonl").read_text().splitlines()]
+        self.assertEqual(log[-1]["ogloszenie"], "muzyka")
+
+    def test_reply_goes_to_the_person(self):
+        kompan, _, mailbox = setup(*letter(("Odpisać?", "Zapraszam na próbę.", ["Anna Nowak"], "Dzień dobry,")))
+        kompan.correspondence.receive(ad_mail())
+        kompan.mailbox.start("nowe")
+        kompan.mailbox.answer(1)  # Odpowiedz
+        session = kompan.session(kompan.mailbox.view()["rozmowa"])
+        self.assertTrue(to_confirmation(session)["tekst"].startswith("Do: Anna Nowak.\n"))
+        choose(session, SEND)
+        self.assertEqual(mailbox.mails[0][0], "anna@example.org")
+
+    def test_forged_and_incomplete_mails_stay_as_they_were(self):
+        kompan, _, _ = setup()
+        receive = kompan.correspondence.receive
+        cases = {
+            "not confirmed by Gmail": ad_mail(auth=""),
+            "a fake result below": ad_mail(auth="evil.example; dkim=pass header.i=@gmail.com; dmarc=pass"),
+            "without Reply-To": ad_mail(reply_to=""),
+            "without the ad header": ad_mail(ad=""),
+            "a bad ad id": ad_mail(ad="../x y"),
+            "two addresses in Reply-To": ad_mail(reply_to="anna@example.org, ola@example.org"),
+            "Reply-To is the mailbox itself": ad_mail(reply_to=ABLELAB),
+        }
+        for what, raw in cases.items():
+            message = receive(raw)
+            self.assertEqual((message["email"], message.get("ogloszenie"), message.get("nowa_osoba")),
+                             (ABLELAB, None, None), what)
+            self.assertEqual(message["osoba"], "AbleLab", what)
+        # Another sender with the header and Reply-To: an ordinary mail from that sender
+        other = receive(ad_mail(sender="obcy@example.com",
+                                auth=GOOD.replace("mama@example.com", "obcy@example.com")))
+        self.assertEqual((other["email"], other.get("ogloszenie")), ("obcy@example.com", None))
+
+    def test_nobody_passes_for_a_close_person(self):
+        kompan, _, _ = setup()
+        message = kompan.correspondence.receive(ad_mail(reply_to="Mama <mama@example.com>"))
+        self.assertEqual((message["osoba"], message["z_listy"], message["nowa_osoba"]),
+                         ("Mama (mama@example.com)", False, False))
+        unnamed = kompan.correspondence.receive(ad_mail(reply_to="ola@example.org", body="Inna"))
+        self.assertEqual(unnamed["osoba"], "Ktoś spoza listy (example.org)")
+
+    def test_the_mailbox_from_the_environment(self):
+        with mock.patch.dict("os.environ", {"AP_KOMPAN_OGLOSZENIA": "Inna@Example.com"}):
+            self.assertIsNone(parse(ad_mail())["ogloszenie"])
+            auth = "mx.google.com; dkim=pass header.i=@example.com; dmarc=pass"
+            self.assertEqual(parse(ad_mail(sender="inna@example.com", auth=auth))["adres"], "anna@example.org")
 
 
 class ThreadTest(unittest.TestCase):

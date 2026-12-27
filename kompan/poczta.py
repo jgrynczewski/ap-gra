@@ -36,6 +36,7 @@ import email.policy
 import imaplib
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -439,6 +440,40 @@ def sender_confirmed(mail: email.message.Message, address: str) -> bool:
     return False
 
 
+# Replies to an ad on the AbleLab site (ablelab-plany watki/ogloszenia.md): the
+# server mails them from the AbleLab mailbox with the person who replied in
+# Reply-To and the ad's id in AD_HEADER. Such a mail is shown as written by that
+# person - only when Gmail confirmed the AbleLab mailbox as the sender.
+AD_SENDER_DEFAULT = "ablelab.contact@gmail.com"
+AD_HEADER = "X-AbleLab-Ad"
+AD_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+AD_TOPIC = "Odpowiedź na Twoje ogłoszenie"
+AD_NEWS = ", odpowiedź na Twoje ogłoszenie"
+
+
+def ad_sender() -> str:
+    """The AbleLab mailbox the replies come from (AP_KOMPAN_OGLOSZENIA)."""
+    return os.environ.get("AP_KOMPAN_OGLOSZENIA", AD_SENDER_DEFAULT).strip().lower()
+
+
+def ad_reply(mail: email.message.Message, address: str) -> dict | None:
+    """{"ogloszenie", "nazwa", "adres"} of a reply to an ad, else None: from the
+    AbleLab mailbox, confirmed by Gmail, with the ad header and exactly one
+    other address in Reply-To. Any other mail - None, read as before."""
+    if not address or address.lower() != ad_sender() or not sender_confirmed(mail, address):
+        return None
+    ad_id = str(mail.get(AD_HEADER, "")).strip()
+    if not AD_ID.match(ad_id):
+        return None
+    found = [(n, a.strip()) for n, a in getaddresses([str(v) for v in mail.get_all("Reply-To", [])]) if a.strip()]
+    if len(found) != 1:
+        return None
+    name, reply_to = found[0]
+    if not re.fullmatch(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+", reply_to) or reply_to.lower() == address.lower():
+        return None
+    return {"ogloszenie": ad_id, "nazwa": name, "adres": reply_to.lower()}
+
+
 def automatic(mail) -> bool:
     """Sent by a machine, not by the person: auto-replies (RFC 3834), bulk
     mail and newsletters. Taken like any mail; the header says it."""
@@ -522,6 +557,11 @@ def parse(raw: bytes) -> dict:
     """The parts of a mail that matter here."""
     mail = email.message_from_bytes(raw, policy=email.policy.default)
     name, address = parseaddr(str(mail.get("From", "")))
+    ad = ad_reply(mail, address)
+    if ad:
+        # The person who replied is the sender; their address is not confirmed by
+        # anyone, so they are never named as somebody from the list
+        name, address = ad["nazwa"], ad["adres"]
     body, html, attachments, recordings = None, None, [], []
     for part in mail.walk():
         if part.is_multipart() or part.get_content_type() in ("message/delivery-status", "text/rfc822-headers"):
@@ -558,7 +598,9 @@ def parse(raw: bytes) -> dict:
     return {"adres": address.lower(), "nazwa": name, "temat_maila": str(mail.get("Subject", "")),
             "message_id": str(mail.get("Message-ID", "")).strip(),
             "odnosniki": re.findall(r"<[^>]+>", references), "czas": when, "tresc": text,
-            "zalaczniki": attachments, "nagrania": recordings, "potwierdzony": sender_confirmed(mail, address), "inni": others,
+            "zalaczniki": attachments, "nagrania": recordings,
+            "potwierdzony": False if ad else sender_confirmed(mail, address), "inni": others,
+            "ogloszenie": ad["ogloszenie"] if ad else None,
             "historia": history,
             "automat": automatic(mail) or no_reply(address), "bez_odpowiedzi": no_reply(address),
             "zwrot": bounce(mail, address, re.findall(r"<[^>]+>", references)),
@@ -578,6 +620,11 @@ def writer(message: dict) -> str:
     """Who to name as writing a received message: Poczta for a bounce (it
     is kept under the person the mail was for)."""
     return BOUNCE_SENDER if message.get("zwrot") else message["osoba"]
+
+
+def ad_news(message: dict) -> str:
+    """ ", odpowiedź na Twoje ogłoszenie" after the name of who writes, or nothing."""
+    return AD_NEWS if message.get("ogloszenie") else ""
 
 
 def bounce_news(message: dict) -> str:
@@ -763,6 +810,12 @@ class Correspondence:
                        # The name from the From header: a quote without an address names the
                        # writer this way ("Anna Kowalska"), not as on the list ("Mama")
                        "from_name": mail["nazwa"]}
+            if mail["ogloszenie"]:
+                # A reply to the user's ad: from someone new, not added to the list
+                message.update(ogloszenie=mail["ogloszenie"],
+                               nowa_osoba=not self.people.by_address(mail["adres"]))
+                if not parent:
+                    message["temat"] = AD_TOPIC
             if mail["nagrania"]:
                 # Recordings to listen to (zalaczniki.py); made playable with the screens
                 message["nagrania"] = zalaczniki.save(self.dir.parent / "zalaczniki" / message["id"],
@@ -786,7 +839,7 @@ class Correspondence:
                                                             "czas": _now()})
             self._store(message)
         self.log.write("mail_przyjety", id=message["id"], osoba=name, adres=mail["adres"], z_listy=known,
-                       potwierdzony=mail["potwierdzony"], automat=mail["automat"],
+                       potwierdzony=mail["potwierdzony"], automat=mail["automat"], ogloszenie=mail["ogloszenie"],
                        bez_odpowiedzi=mail["bez_odpowiedzi"], temat=message["temat"])
         logger.info("new mail id=%s chars=%s raw_chars=%s attachments=%s history=%s from_list=%s automatic=%s "
                     "bounce=%s thread=%s", message["id"], len(message["tresc"]), mail["raw_chars"],
@@ -1055,7 +1108,8 @@ class Correspondence:
                 if message.get("zwrot"):
                     said.append(f"{bounce_news(message)} Więcej w Kompanie.")
                 else:
-                    said.append(f"Masz nową wiadomość. Pisze {message['osoba']}. Przeczytasz ją w Kompanie.")
+                    said.append(f"Masz nową wiadomość. Pisze {message['osoba']}{ad_news(message)}. "
+                                "Przeczytasz ją w Kompanie.")
                 self.update(message["id"], ogloszona=True)
         if startup and not said:
             names = sorted({writer(m) for m in self.waiting()})
