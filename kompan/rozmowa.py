@@ -138,6 +138,15 @@ def _schema_without(*keys: str) -> dict:
 CONVERSATION_SCHEMA = _schema_without("przekaz", "podsumowanie", "letter", "wiersz")
 POEM_SENDING_SCHEMA = _schema_without("podsumowanie", "letter", "wiersz")
 NO_POEM = {"tytul": "", "tekst": ""}
+# A conversation writing a poem from before the skill Wiersze (the old NAPISZ
+# WIERSZ / POPRAW Z KOMPANEM, or a poem being saved at the update): it keeps the
+# field wiersz and hears the rules of saving, so its poem can still be saved
+OLD_POEM_SCHEMA = _schema_without("przekaz", "podsumowanie", "letter")
+OLD_NEW_POEM = "Ta osoba chce napisać nowy wiersz."
+OLD_POEM_RULES = ("\n\n(Ta rozmowa zaczęła się przed osobną częścią programu do wierszy. Gdy wiersz będzie gotowy, "
+                  "zaproponuj zapisanie go w polu wiersz: tytul najwyżej 40 znaków, tekst - cały wiersz, najwyżej "
+                  "2000 znaków, każdy wers w osobnej linii, zwrotki oddzielone pustą linią, bez tytułu. Zapisuje "
+                  "system, gdy ta osoba wybierze „Zapisz”. Gdy nic nie proponujesz, tytul i tekst są puste.)")
 SUMMARY_SCHEMA = {
     "type": "object",
     "properties": {"streszczenie": {"type": "string"}},
@@ -336,6 +345,8 @@ SKILL_NONE = "pole skill: teraz nie ma dokąd przejść, zostaw je puste"
 SKILL_ROOM = f"z propozycją przejścia (pole skill) razem najwyżej {MAX_OPTIONS} odpowiedzi do wyboru"
 SKILL_TWICE = ("odpowiedź „{}” to drugie „{}” - system dodaje je sam (pole skill); "
                "daj w zamian inną drogę w rozmowie")
+SKILL_OWN = ("odpowiedź „{}” to pisanie, którego w rozmowie nie ma - zamiast niej zaproponuj przejście "
+             "w polu skill („{}”) albo daj inną drogę w rozmowie")
 # An AI answer about writing a letter, next to the one the system adds (field
 # "skill"); each skill has such a pattern of its own (own_offer)
 WRITE_LETTER = re.compile(r"\b(?:(?:na)?pis|wys[łl]|wy[śs]l)\w*\b.*\b(?:list|mail|wiadomo)"
@@ -1260,7 +1271,8 @@ class Conversation:
 
     def _messages(self) -> list[dict]:
         told = self._told()
-        first = (CONTINUED if self.folded else self.opening) + NOTES_TOLD.format(told["first_notes"])
+        first = ((CONTINUED if self.folded else self.opening) + NOTES_TOLD.format(told["first_notes"])
+                 + (OLD_POEM_RULES if self._old_poem() else ""))
         messages = [{"role": "user", "content": first}]
         for step in self.steps[self.folded:]:
             messages.append({"role": "assistant", "content": json.dumps(step["ai"], ensure_ascii=False)})
@@ -1440,12 +1452,18 @@ class Conversation:
     def _ask_ai(self, messages: list[dict], cancelled: Callable[[], bool] | None) -> dict:
         """One AI answer (schema-valid, not checked yet). No letters and no poems
         written here: only a conversation sending a saved poem has the field przekaz."""
-        schema = POEM_SENDING_SCHEMA if self.sending else CONVERSATION_SCHEMA
+        old_poem = self._old_poem()
+        schema = POEM_SENDING_SCHEMA if self.sending else OLD_POEM_SCHEMA if old_poem else CONVERSATION_SCHEMA
         answer = self.kompan.ai.ask(self.log, "rozmowa", self.kompan.system(known=self.told["known"]),
                                     self.kompan.with_mail(messages),
                                     schema, cancelled=cancelled)
-        return {"skill": NO_SKILL, **answer, "podsumowanie": False, "letter": False, "wiersz": dict(NO_POEM),
+        return {"skill": NO_SKILL, **answer, "podsumowanie": False, "letter": False,
+                **({} if old_poem else {"wiersz": dict(NO_POEM)}),
                 **({} if self.sending else {"przekaz": NO_PROPOSAL})}
+
+    def _old_poem(self) -> bool:
+        """A poem written in this conversation from before the skill Wiersze (OLD_POEM_SCHEMA)."""
+        return bool(self.fixing or self.poem) or self.opening.endswith(OLD_NEW_POEM + " Zapytaj krótko, o czym ma być.")
 
     def _problems(self, answer: dict, search: bool, listed: bool) -> list[str]:
         return problems(answer, self.kompan.message_people() + self._reply_people(),
@@ -1457,9 +1475,11 @@ class Conversation:
         its answer, and what the skill itself checks (Listy: people from the list)."""
         offer = answer.get("skill") or NO_SKILL
         name = offer["name"].strip()
-        if not name:
-            return []
         offered = self.kompan.offered_skills()
+        if not name:
+            # Writing a letter or a poem only goes through the skill: an answer of the AI's own would lead nowhere
+            return [SKILL_OWN.format(o.strip(), skill.offer) for o in answer["opcje"] for skill in offered.values()
+                    if getattr(skill, "own_offer", None) is not None and skill.own_offer.search(o)][:1]
         if name not in offered:
             return [SKILL_UNKNOWN.format(", ".join(offered)) if offered else SKILL_NONE]
         lookup = answer.get("szukaj") or NO_SEARCH

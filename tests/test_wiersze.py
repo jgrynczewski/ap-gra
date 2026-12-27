@@ -88,14 +88,15 @@ class LimitsTest(unittest.TestCase):
 
 
 class FromTheBoardTest(unittest.TestCase):
-    def test_new_poem_saved_and_writing_goes_on(self):
+    def test_new_poem_saved_and_the_session_ends(self):
         kompan, client, _ = setup(READY, AFTER)
         session = kompan.new_poem()
         self.assertIn("chce napisać nowy wiersz", client.calls[0]["messages"][0]["content"][0]["text"])
         self.assertEqual(texts(session.view()["opcje"]), [SAVE, FIX, DONT_SAVE])
         session.answer(1)  # Zapisz
-        session.answer(1)  # Dalej
-        self.assertEqual((session.status, session.view()["tekst"]), (PYTANIE, "Coś jeszcze?"))
+        session.answer(1)  # Dalej: one session, one poem - AP goes to the entry screen
+        self.assertEqual((session.status, session.view()["status"], len(client.calls)), (END, "koniec", 1))
+        self.assertIsNone(kompan.latest())  # nothing to go back to
         [poem] = kompan.poems.all()
         self.assertEqual((poem["tytul"], poem["rozmowa"]), (SAVED_POEM[0], session.id))
 
@@ -194,6 +195,51 @@ class FromConversationTest(unittest.TestCase):
         self.assertEqual((view["id"], view["tekst"]), (conversation.id, AFTER["wypowiedz"]))
         self.assertIn(f"Wybór: {OFFER} (Wiersz nie został zapisany.)", told(client))
         self.assertEqual(kompan.poems.all(), [])
+
+    def test_wroc_on_the_first_question_goes_back_without_a_poem(self):
+        kompan, client, conversation = conversation_poem(WRITING, AFTER)
+        choose(conversation, OFFER)
+        session = conversation.active()
+        self.assertTrue(session.view()["mozna_wrocic"])
+        session.back()
+        self.assertEqual(session.status, END)
+        view = session.view()
+        self.assertEqual((view["id"], view["tekst"], len(client.calls)), (conversation.id, CHAT["wypowiedz"], 2))
+        self.assertIs(conversation.active(), conversation)
+        choose(conversation, "Lubię")
+        self.assertIn("(Wiersz nie został zapisany.)", told(client))
+
+    def test_not_offered_once_its_limit_is_used_up(self):
+        kompan, client, _ = setup(CHAT, AFTER, wiersze=1.0)
+        self.assertIn(POEMS, kompan.offered_skills())
+        kompan.costs.add(DEFAULT_MODEL, ONE_USD, POEMS)
+        self.assertNotIn(POEMS, kompan.offered_skills())
+        kompan.new()  # the AI proposes it anyway: corrected
+        self.assertIn("pole skill.name: teraz tylko listy albo puste", told(client))
+
+    def test_a_poem_answer_of_the_ais_own_without_the_skill_is_sent_back(self):
+        own = said("Ale leje.", "Napiszmy wiersz o deszczu", "Nie teraz", title="Deszcz")
+        kompan, client, _ = setup(own, AFTER)
+        kompan.new()
+        self.assertIn("„Napiszmy wiersz o deszczu” to pisanie, którego w rozmowie nie ma", told(client))
+
+
+class OldPoemConversationTest(unittest.TestCase):
+    """A conversation writing a poem from before the update (old NAPISZ WIERSZ): its poem can still be saved."""
+
+    def test_keeps_the_field_and_the_rules(self):
+        kompan, client, _ = setup(READY)
+        conversation = kompan.new(opening="Ta osoba chce napisać nowy wiersz. Zapytaj krótko, o czym ma być.")
+        self.assertIn("wiersz", client.calls[0]["output_config"]["format"]["schema"]["properties"])
+        self.assertIn("zaproponuj zapisanie go w polu wiersz", told(client))
+        self.assertEqual(conversation.status, ZAPIS)
+
+    def test_a_fixing_conversation_too(self):
+        kompan, client, _ = setup(READY)
+        conversation = kompan.new()
+        self.assertEqual(conversation.status, PYTANIE)  # a usual conversation: no poems
+        conversation.fixing = "w1"
+        self.assertTrue(conversation._old_poem())
 
 
 @unittest.skipIf(TestClient is None, "fastapi not installed")

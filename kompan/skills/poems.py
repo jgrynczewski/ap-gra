@@ -10,9 +10,11 @@ The prompt gives no style of its own (owner 2026-12-27: "nie profiluj
 kreatywnych agentów"): no earlier poems as a model, no direction either way -
 the person chooses what each poem is like.
 
-Started from the "Wiersze" board (Nowy, Popraw) it goes on after a poem is
-saved, like the conversation did; started from the conversation ("Napiszmy o
-tym wiersz") it goes back there once the poem is saved or not.
+One session is one poem: it ends once the poem is saved or not (so the
+history sent to Opus stays short). Started from the "Wiersze" board (Nowy,
+Popraw) AP then goes to the entry screen; started from the conversation
+("Napiszmy o tym wiersz") it goes back there. WRÓĆ on the first question of a
+poem from the conversation goes back there too, without a poem.
 """
 
 from __future__ import annotations
@@ -24,8 +26,8 @@ from typing import Callable
 from kreator.ai import AI
 from kreator.rozmowa import new_id
 
-from ..rozmowa import (NO_PROPOSAL, NO_SKILL, SCHEMA, Conversation, ConversationError, problems,
-                       stamp)
+from ..rozmowa import (BLAD, LIMIT, MYSLI, NO_PROPOSAL, NO_SKILL, POEM_NOT_SAVED, PYTANIE, SCHEMA, Conversation,
+                       ConversationError, problems, stamp)
 from .base import Work
 from .outputs import SAVE
 from .settings import SkillSettings
@@ -117,23 +119,46 @@ class PoemSession(Conversation):
     def _mail_asked(self, option: str, question: str) -> dict | None:
         return None  # an answer here is about the poem
 
+    def _told_changes(self) -> str:
+        return ""  # new people, sent messages: told to the conversation, not used up here
+
+    def _old_poem(self) -> bool:
+        return False  # the prompt of Wiersze has the rules of saving
+
     def _poem_end(self, info: str, result: str) -> None:
-        """Saved or not: from a conversation - back there, with how it ended."""
+        """Saved or not: the poem ends (from a conversation - back there, with how it ended)."""
         super()._poem_end(info, result)
-        conversation = self.kompan.get(self.setup["back_to"]) if self.setup.get("back_to") else None
-        if conversation is None:
-            return  # from the "Wiersze" board: the poem session goes on
+        self._finish(info)
+
+    def _finish(self, info: str, ask: bool = True) -> None:
         self.status = END
         self.log.write("wiersze_koniec", informacja=info)
         self._save()
-        conversation.skill_done(info)  # AP is shown the conversation, after the choice that started the poem
+        conversation = self.kompan.get(self.setup["back_to"]) if self.setup.get("back_to") else None
+        if conversation is not None:
+            conversation.skill_done(info, ask=ask)  # AP is shown the conversation
+
+    def _way_out(self) -> bool:
+        """From a conversation, before the first answer to the poem's AI: WRÓĆ goes back there."""
+        return bool(self.setup.get("back_to")) and (
+            not self.steps or (self.status == PYTANIE and len(self.steps) < 2)
+            or (self.status in (BLAD, LIMIT, MYSLI) and len(self.steps) < 2 and not self.steps[-1]["wybor"]))
+
+    def back(self) -> None:
+        with self._lock:
+            if self.status != END and self._way_out():
+                self._generation += 1  # an AI answer still on its way is not needed
+                self.log.write("wroc", tekst="", opcje=[])
+                self._finish(POEM_NOT_SAVED, ask=False)  # the conversation's last screen, no AI asked
+                return
+        super().back()
 
     def returns_to(self) -> str:
         """The conversation this poem goes back to when it ends; "" - none (any more)."""
         return self.setup.get("back_to", "") if self.status != END else ""
 
     def can_go_back(self) -> bool:
-        return self.status != END and super().can_go_back()
+        return self.status != END and (self._way_out() or super().can_go_back())
 
     def answer(self, number: int) -> None:
         if self.status == END:
@@ -183,7 +208,8 @@ class PoemsSkill:
         newest = sorted((d.name for d in self.directory.iterdir() if (d / "stan.json").is_file()), reverse=True)
         for sid in newest[:look_at]:
             session = self.get(sid)
-            if session is not None and session.steps and not session.setup.get("back_to"):
+            if (session is not None and session.steps and session.status != END
+                    and not session.setup.get("back_to")):
                 return session
         return None
 
@@ -209,7 +235,8 @@ class PoemsSkill:
         return self._new(FIX_OPENING.format(tytul=poem["tytul"], tekst=poem["tekst"]), fixing=pid)
 
     def available(self) -> bool:
-        return True  # a poem needs nobody to write to
+        # A poem needs nobody to write to; not offered once its own limit is used up
+        return not self.kompan.costs.over_limit(POEMS)
 
     def offer_problems(self, offer: dict) -> list[str]:
         """The conversation's proposal of a poem (field "skill"): only what it is
