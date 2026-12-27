@@ -17,10 +17,18 @@ Numbers only, from the AI answers in the conversation logs - the same source
 as tools/koszty_kompana.py, not counted a second time; nothing from the
 conversations. Only finished days, each once; nothing is sent anywhere.
 
+Kompan's skills have lines of their own (ablelab-plany #169), from the logs of
+their sessions: "user.kompan.listy" (listy/*/log.jsonl) and
+"user.kompan.wiersze" (pisanie_wierszy/*/log.jsonl), "user.kompan.gry" (gry/*/log.jsonl:
+the conversation about the idea, #170; making the game stays "user.creator"). "user.kompan" is the
+conversation only (rozmowy/*/log.jsonl), as it always was: no answer is
+counted twice, so the lines add up to all of Kompan.
+
 Kompan and the creator write it themselves (a thread in kompan/app.py and
 kreator/app.py, checked every hour). By hand:
 
     docker exec ap-gra-kompan python -m tools.liczniki user.kompan
+    docker exec ap-gra-kompan python -m tools.liczniki user.kompan.wiersze
     docker exec ap-gra-kreator python -m tools.liczniki user.creator
 """
 
@@ -49,6 +57,9 @@ TOKENS = {"wejscie": "input", "wyjscie": "output", "z_pamieci": "cache_read", "d
 # Wasted answers (tools/koszty_kompana.py EVENTS) -> the counter's
 WASTED = {"odrzucone": "rejected", "pominiete": "dropped", "przerwane": "stopped"}
 CHOICE, DAILY_LIMIT, SENT = "odpowiedz_uzytkownika", "limit_dzienny", "wiadomosc_do_wysylki"
+# Where an agent's session logs are (in its data directory); the rest: "rozmowy"
+SESSIONS = {"user.kompan.listy": "listy", "user.kompan.wiersze": "pisanie_wierszy", "user.kompan.gry": "gry"}
+KOMPAN = ("user.kompan", *SESSIONS)  # what Kompan writes (kompan/app.py)
 
 
 def answer_usd(entry: dict) -> float:
@@ -66,13 +77,13 @@ def new_quality() -> dict:
             "conversations": set(), "limited": set(), "messages_sent": 0}
 
 
-def day_totals(data: Path, since: date | None = None) -> dict[str, dict]:
+def day_totals(data: Path, since: date | None = None, sessions: str = "rozmowy") -> dict[str, dict]:
     """{day: {"models": Counter, "tokens": {...}, "usd", "runs", "last", "quality": {...}}}
-    for the days after `since`, from data/rozmowy/*/log.jsonl."""
+    for the days after `since`, from data/<sessions>/*/log.jsonl."""
     days: dict[str, dict] = {}
     quality: dict[str, dict] = {}
     start = since and datetime.combine(since + timedelta(days=1), datetime.min.time(), ZONE).timestamp()
-    for path in sorted((data / "rozmowy").glob("*/log.jsonl")):
+    for path in sorted((data / sessions).glob("*/log.jsonl")):
         if start and path.stat().st_mtime < start:
             continue  # the logs are only appended to: nothing after `since`
         last_usd = 0.0  # the last AI answer: what a rejected or dropped one cost
@@ -153,7 +164,8 @@ def record(data: Path, agent: str, today: date | None = None) -> list[dict]:
     since = last_day(path, agent)
     if since is not None and since >= today - timedelta(days=1):
         return []  # yesterday is already there - no need to read the logs
-    lines = [line(agent, day, totals) for day, totals in sorted(day_totals(data, since).items())
+    totals_by_day = day_totals(data, since, SESSIONS.get(agent, "rozmowy"))
+    lines = [line(agent, day, totals) for day, totals in sorted(totals_by_day.items())
              if date.fromisoformat(day) < today]
     if lines:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -165,22 +177,23 @@ def record(data: Path, agent: str, today: date | None = None) -> list[dict]:
     return lines
 
 
-def forever(data: Path, agent: str, every: int = EVERY) -> None:
+def forever(data: Path, agents: str | tuple[str, ...], every: int = EVERY) -> None:
     """The thread of the app: yesterday is written soon after midnight."""
     while True:
-        try:
-            record(data, agent)
-        except Exception as error:  # noqa: BLE001 - the counters never stop the app
-            print(f"liczniki: {type(error).__name__}: {error}", flush=True)
+        for agent in (agents,) if isinstance(agents, str) else agents:
+            try:
+                record(data, agent)
+            except Exception as error:  # noqa: BLE001 - the counters never stop the app
+                print(f"liczniki: {agent}: {type(error).__name__}: {error}", flush=True)
         time.sleep(every)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("agent", choices=("user.kompan", "user.creator"))
+    parser.add_argument("agent", choices=(*KOMPAN, "user.creator"))
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
-    data = Path(os.environ.get("AP_KOMPAN_DATA", root / "dane-kompan")) if args.agent == "user.kompan" \
+    data = Path(os.environ.get("AP_KOMPAN_DATA", root / "dane-kompan")) if args.agent in KOMPAN \
         else Path(os.environ.get("AP_GRA_DATA", root / "dane"))
     for entry in record(data, args.agent):
         print(json.dumps(entry, ensure_ascii=False))
