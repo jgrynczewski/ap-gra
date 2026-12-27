@@ -355,8 +355,11 @@ SKILL_OWN_CLOSED = "odpowiedź „{}” to pisanie, którego teraz nie ma - daj 
 # not a mail described - "Co Ania pisze w mailu?", "mail został wysłany" - nor "Napiszmy coś o
 # listopadzie"; "wiadomość" is not here: passing a message on is the conversation's own)
 LETTER_WORD = r"(?:list(?:u|y|em|ów|ach|ami|om|owi)?|e-?mail\w*|mail\w*)"
-LETTER_VERB = (r"(?:napisz(?:my|ę|e|emy|esz|cie)?|napisa[ćc]|pisz(?:my|emy|cie)?"
-               r"|wy[śs]l(?:ij|ijmy|ijcie|ę|e|emy|esz)|wys[łl]a[ćc])")
+# Only forms that propose (not "Ania napisze list", "nie zdążyła wysłać maila"): the imperative and
+# "we"/"I"/"you" forms, the infinitive only after a word that asks ("Chcesz wysłać maila?")
+ASKING = r"(?:chcesz|chcecie|chcemy|możemy|może|czy)\s+(?:\w+\s+)?"
+WRITING_VERB = rf"(?:napisz(?:my|ę|emy|esz|cie)?|pisz(?:my|emy|cie)?|{ASKING}napisa[ćc])"
+LETTER_VERB = rf"(?:{WRITING_VERB}|wy[śs]l(?:ij|ijmy|ijcie|ę|emy|esz)|{ASKING}wys[łl]a[ćc])"
 LETTER_GAP = r"(?:[^\w.?!]+\w+){0,3}?[^\w.?!]+"  # a few words, not over the end of a sentence
 WRITE_LETTER = re.compile(rf"\b{LETTER_VERB}{LETTER_GAP}{LETTER_WORD}\b", re.I)
 SKILLS_FOR_AI = "### Umiejętności, do których możesz zaproponować przejście (pole skill)\n\n{}"

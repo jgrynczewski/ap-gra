@@ -282,8 +282,18 @@ class OwnWritingTest(unittest.TestCase):
             self.assertTrue(WRITE_LETTER.search(text), text)
         for text in ("Wysłuchajmy wiadomości z radia", "Napiszmy coś o listopadzie", "Wyślij wiadomość do Kuby",
                      "Wysłuchaj listy przebojów", "Opowiedz o liście z dzieciństwa", "Co Ania pisze w mailu?",
-                     "Sprawdź, czy mail został wysłany", "Nie mail, napiszmy wiersz", "Mail? Nie, napiszmy wiersz"):
+                     "Sprawdź, czy mail został wysłany", "Nie mail, napiszmy wiersz", "Mail? Nie, napiszmy wiersz",
+                     "Może Ania napisze maila wieczorem?", "Ania chciała wysłać list?"):
             self.assertFalse(WRITE_LETTER.search(text), text)
+
+    def test_the_poem_pattern_only_for_writing_a_poem(self):
+        from kompan.skills.poems import OWN_OFFER
+        for text in ("Napiszmy wiersz o deszczu", "Napiszę wiersz jeszcze raz", "Chcesz napisać wiersz?",
+                     "Napiszmy o tym razem krótki wiersz"):
+            self.assertTrue(OWN_OFFER.search(text), text)
+        for text in ("Co Ania pisze o wierszach?", "Wiersz? Nie, napiszmy list", "Lubię wiersze",
+                     "Wyślijmy ten wiersz też Oli?", "Wysłać wiersz Mamie?", "Ola napisze wiersz na urodziny"):
+            self.assertFalse(OWN_OFFER.search(text), text)
 
 
 @unittest.skipIf(TestClient is None, "fastapi not installed")
