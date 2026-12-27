@@ -207,6 +207,7 @@ class GameSession(SkillSession):
         if self.status == ORDERING:  # cut by a restart: did it reach the creator? SPRÓBUJ asks again (the same id)
             self.setup["notice"] = self._notice_after(self.setup["order"], "blad", "")
             self.status = NOTICE
+            self._save()
 
     def begin(self, opening: str, back_to: str = "", closed: str = "") -> None:
         """closed - the text when no game can be made now (limit, no creator):
@@ -408,11 +409,12 @@ class GamesSkill:
         allowed, text = self.kreator.limit()
         with self._limit_lock:
             self._limit = (self.clock(), allowed)
-        if allowed and not context:
-            unfinished = self.latest_from_board()
-            if unfinished is not None:
-                unfinished.come_back()  # after a restart in the middle of the AI work: asked again
-                return unfinished
+        unfinished = None if context else self.latest_from_board()
+        # An idea waiting for SPRÓBUJ goes on even over the limit: its order may already be
+        # with the creator (cut by a restart) - SPRÓBUJ with the same id then says "made"
+        if unfinished is not None and (allowed or unfinished.status == NOTICE):
+            unfinished.come_back()  # after a restart in the middle of the AI work: asked again
+            return unfinished
         sentences = str(context.get("sentences", ""))[:SENTENCES_CHARS].strip()
         opening = FROM_CONVERSATION.format(sentences) if sentences else NEW_OPENING
         with self.kompan._lock:
@@ -424,15 +426,15 @@ class GamesSkill:
             session._record([closed])  # outside the locks: a second or two, then from the cache
         return session
 
-    def latest_from_board(self, look_at: int = 5) -> GameSession | None:
+    def latest_from_board(self) -> GameSession | None:
         """Today's newest idea started with STWÓRZ GRĘ (not from a conversation)
         and left half way (ZAKOŃCZ, the computer turned off) or waiting for
         SPRÓBUJ: STWÓRZ GRĘ goes on with it, the paid answers are not lost.
-        From an earlier day - a new idea. Only the newest few are read."""
+        From an earlier day - a new idea. Empty sessions (the closed screen) are skipped."""
         today = time.strftime("%Y%m%d")
         newest = sorted((d.name for d in self.directory.iterdir()
                          if d.name.startswith(today) and (d / "stan.json").is_file()), reverse=True)
-        for sid in newest[:look_at]:
+        for sid in newest:
             session = self.get(sid)
             if session is None or not session.steps or session.setup.get("back_to") or session.status == END:
                 continue

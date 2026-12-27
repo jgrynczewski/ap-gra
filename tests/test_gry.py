@@ -228,6 +228,28 @@ class FromTheBoardTest(unittest.TestCase):
         self.assertIn(RETRY, [o["tekst"] for o in first.view()["opcje"]])
         self.assertIs(kompan.game_skill.start(), first)
 
+    def test_closed_screens_do_not_push_the_idea_out(self):
+        kompan, client, kreator = with_kreator(QUESTION, QUESTION)
+        first = kompan.game_skill.start()
+        choose(first, "Kosmiczna przygoda")
+        kreator.allowed, kreator.text = False, LIMIT_TEXT
+        for _ in range(6):
+            kompan.game_skill.start()
+        kreator.allowed = True
+        self.assertIs(kompan.game_skill.start(), first)
+
+    def test_an_order_cut_by_a_restart_goes_on_over_the_limit(self):
+        kompan, client, kreator = with_kreator(QUESTION, READY)
+        session = kompan.game_skill.start()
+        choose(session, "Kosmiczna przygoda")
+        with session._lock:
+            session._order_later()  # reached the creator, then the computer went off
+        kompan.game_skill._sessions.clear()
+        kreator.allowed, kreator.text = False, LIMIT_TEXT  # that order used up today's limit
+        again = kompan.game_skill.start()
+        self.assertEqual(again.id, session.id)
+        self.assertEqual([o["tekst"] for o in again.view()["opcje"]], [RETRY, BACK_TO_IDEA])
+
     def test_an_idea_from_an_earlier_day_is_not_gone_on_with(self):
         kompan, client, kreator = with_kreator(QUESTION, QUESTION, QUESTION)
         first = kompan.game_skill.start()
