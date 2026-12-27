@@ -103,7 +103,8 @@ async def lifespan(app: FastAPI):
     if app.state.kompan.checker:
         threading.Thread(target=app.state.kompan.checker.forever, daemon=True).start()
     # Daily sums of tokens and USD (tools/liczniki.py, ablelab-plany #49)
-    threading.Thread(target=liczniki.forever, args=(DATA, "user.kompan"), daemon=True).start()
+    # The conversation, Listy and Wiersze apart (#169)
+    threading.Thread(target=liczniki.forever, args=(DATA, liczniki.KOMPAN), daemon=True).start()
     yield
 
 

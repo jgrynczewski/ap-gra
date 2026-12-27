@@ -85,6 +85,26 @@ class RecordTest(unittest.TestCase):
         [creator] = record(self.data, "user.creator", today=date(2026, 12, 2))
         self.assertNotIn("quality", creator)  # Kompan's numbers only
 
+    def test_skills_apart_and_nothing_twice(self):
+        """#169: Listy and Wiersze from their own session logs; user.kompan stays the conversation."""
+        for folder, model in (("listy", "claude-sonnet-5-5"), ("pisanie_wierszy", "claude-opus-5-5")):
+            log = self.data / folder / "s1" / "log.jsonl"
+            log.parent.mkdir(parents=True)
+            log.write_text(entry("ai_odpowiedz", "2026-12-01T18:00:00+00:00", cel=folder, model=model,
+                                 tokeny=TOKENS) + "\n", encoding="utf-8")
+        (self.data / "listy" / "odlozony.json").write_text("{}", encoding="utf-8")  # not a session
+        [conversation] = record(self.data, "user.kompan", today=date(2026, 12, 2))
+        [letters] = record(self.data, "user.kompan.listy", today=date(2026, 12, 2))
+        [poems] = record(self.data, "user.kompan.wiersze", today=date(2026, 12, 2))
+        self.assertEqual(conversation["runs"], 2)  # as before: the conversation's answers only
+        self.assertEqual((letters["runs"], letters["model"], letters["day"]), (1, "claude-sonnet-5-5", "2026-12-01"))
+        self.assertEqual((poems["runs"], poems["model"]), (1, "claude-opus-5-5"))
+        self.assertNotIn("quality", poems)
+        # Each agent once per day, in the same file
+        self.assertEqual(record(self.data, "user.kompan.wiersze", today=date(2026, 12, 2)), [])
+        self.assertEqual(sorted(x["agent"] for x in self.written()),
+                         ["user.kompan", "user.kompan.listy", "user.kompan.wiersze"])
+
     def test_old_lines_without_quality_still_count(self):
         old = {"agent": "user.kompan", "time": "2026-12-01T20:10:00Z", "model": "claude-opus-5-5", "tokens": {},
                "usd": 0.1, "runs": 2, "done": "2 odpowiedzi AI", "session": None, "day": "2026-12-01"}
