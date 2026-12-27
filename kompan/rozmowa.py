@@ -350,11 +350,14 @@ SKILL_OWN = ("odpowiedź „{}” to pisanie, którego w rozmowie nie ma - zamia
 SKILL_OWN_CLOSED = "odpowiedź „{}” to pisanie, którego teraz nie ma - daj w zamian inną drogę w rozmowie"
 # An AI answer about writing a letter, next to the one the system adds (field
 # "skill"); each skill has such a pattern of its own (own_offer)
-# (a verb of writing or sending, then within a few words the letter itself: "Napiszmy list do Ani",
-# "Wyślij wiadomość"; not "Wysłuchajmy wiadomości z radia", "Napiszmy coś o listopadzie")
-LETTER_WORD = r"(?:list(?:u|y|em|ów|ach|ami|om|owi)?|e-?mail\w*|mail\w*|wiadomo[śs]\w*)"
-WRITE_LETTER = re.compile(r"\b(?:napis\w*|wy[śs]l(?:ij|ijmy|ijcie|ę|e|emy)|wys[łl]a[ćc]\w*|wysy[łl]\w*)\s+"
-                          r"(?:\w+\s+){0,3}?" + LETTER_WORD + r"\b", re.I)
+# (a verb of writing or sending and the letter itself, a few words apart, either way round: "Napiszmy
+# list do Ani", "Piszmy, proszę, list", "List do Ani napiszemy?"; not "Wysłuchajmy listy przebojów",
+# "Napiszmy coś o listopadzie"; "wiadomość" is not here: passing a message on is the conversation's own)
+LETTER_WORD = r"(?:list(?:u|y|em|ów|ach|ami|om|owi)?|e-?mail\w*|mail\w*)"
+LETTER_VERB = r"(?:(?:na)?pis\w*|wy[śs]l\w*|wys[łl]a\w*|wysy[łl]\w*)"
+LETTER_GAP = r"(?:\W+\w+){0,3}?\W+"
+WRITE_LETTER = re.compile(rf"\b{LETTER_VERB}{LETTER_GAP}{LETTER_WORD}\b|\b{LETTER_WORD}{LETTER_GAP}{LETTER_VERB}\b",
+                          re.I)
 SKILLS_FOR_AI = "### Umiejętności, do których możesz zaproponować przejście (pole skill)\n\n{}"
 NO_SKILLS_FOR_AI = "Teraz żadnej: pole skill zostaw puste."
 
