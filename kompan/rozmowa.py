@@ -357,7 +357,7 @@ SKILL_OWN_CLOSED = "odpowiedź „{}” to pisanie, którego teraz nie ma - daj 
 LETTER_WORD = r"(?:list(?:u|y|em|ów|ach|ami|om|owi)?|e-?mail\w*|mail\w*)"
 # Only forms that propose (not "Ania napisze list", "nie zdążyła wysłać maila"): the imperative and
 # "we"/"I"/"you" forms, the infinitive only after a word that asks ("Chcesz wysłać maila?")
-ASKING = r"(?:chcesz|chcecie|chcemy|możemy|może|czy)\s+(?:\w+\s+)?"
+ASKING = r"(?:chcesz|chcecie|chcemy|możemy|czy)\s+(?:\w+\s+)?"
 WRITING_VERB = rf"(?:napisz(?:my|ę|emy|esz|cie)?|pisz(?:my|emy|cie)?|{ASKING}napisa[ćc])"
 LETTER_VERB = rf"(?:{WRITING_VERB}|wy[śs]l(?:ij|ijmy|ijcie|ę|emy|esz)|{ASKING}wys[łl]a[ćc])"
 LETTER_GAP = r"(?:[^\w.?!]+\w+){0,3}?[^\w.?!]+"  # a few words, not over the end of a sentence
