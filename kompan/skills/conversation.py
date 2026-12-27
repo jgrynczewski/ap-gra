@@ -29,6 +29,6 @@ class ConversationSkill:
         return []
 
     def result(self, session: Session) -> Work | None:
-        # A conversation has no single work: letters go to Listy, poems inside
-        # it are still saved (and sent) by the conversation itself
+        # A conversation has no single work: letters go to Listy, poems to
+        # Wiersze; it only sends a saved poem (WYŚLIJ KOMUŚ)
         return None

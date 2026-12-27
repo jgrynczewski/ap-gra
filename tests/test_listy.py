@@ -640,10 +640,10 @@ class FromConversationTest(unittest.TestCase):
     def test_without_anyone_to_write_to_no_letter_is_proposed(self):
         data = Path(tempfile.mkdtemp())
         kompan = Kompan(data, AI(client=FakeClient(CHAT, AFTER)), run=lambda work: work(), send=Mailbox())
-        self.assertEqual(kompan.offered_skills(), {})
-        self.assertIn("Teraz żadnej: pole skill zostaw puste", kompan.system()[1]["text"])
+        self.assertEqual(list(kompan.offered_skills()), ["wiersze"])  # a poem needs nobody (#168)
+        self.assertNotIn("- listy:", kompan.system()[1]["text"])
         conversation = kompan.new()  # the AI proposes it anyway: corrected
-        self.assertIn("pole skill: teraz nie ma dokąd przejść", told(kompan.ai._client, 1))
+        self.assertIn("pole skill.name: teraz tylko wiersze albo puste", told(kompan.ai._client, 1))
         self.assertEqual(texts(conversation.view()["opcje"]), AFTER["opcje"])
 
 

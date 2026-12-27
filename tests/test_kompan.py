@@ -638,8 +638,10 @@ class MemoryTest(unittest.TestCase):
             kompan, _ = make(said("A co u Ciebie?", "Dobrze", "Źle", notes=FIVE[3:], review=True, **extra),
                              data=data, send=Mailbox())
             kompan.notes.add([{"tekst": t, "skad": s} for t, s in FIVE[:3]], "wczesniej")
-            # Passing on: only the conversation sending a saved poem (ablelab-plany #145)
-            self.assertEqual(sending_poem(kompan).status, status, extra)
+            # Passing on: only the conversation sending a saved poem (ablelab-plany #145);
+            # saving: only the skill Wiersze, which shows no review at all (#168)
+            session = kompan.new_poem() if status == ZAPIS else sending_poem(kompan)
+            self.assertEqual(session.status, status, extra)
 
     def test_review_needs_the_ai_and_enough_entries(self):
         kompan, _ = make(said("A?", "B", "C", notes=FIVE[:3], review=True))
@@ -950,6 +952,13 @@ class PeopleTest(unittest.TestCase):
             del os.environ["AP_KOMPAN_POMOC"]
             self.assertEqual(self.people().find("Pomoc AbleLab")["email"], "ablelab.contact@gmail.com")
         self.assertEqual(self.people().names(), [])  # AP_KOMPAN_POMOC="" (the tests)
+
+
+def reload(kompan, session):
+    """The same session read again from its files, as after a restart of the service."""
+    kompan.poem_skill._sessions.pop(session.id, None)
+    kompan._conversations.pop(session.id, None)
+    return kompan.session(session.id)
 
 
 def sending_poem(kompan):
@@ -1437,11 +1446,11 @@ class StudioPoemTest(unittest.TestCase):
 
 
 class PoemsTest(unittest.TestCase):
-    """Saving a poem written in the conversation (docs/kompan.md -> Wiersze)."""
+    """Saving a poem written in the skill Wiersze (kompan/skills/poems.py, docs/kompan.md -> Wiersze)."""
 
     def flow(self, *after, save=SAVED_POEM):
         kompan, client = make(said("Piszemy dalej?", "Tak", "Nie", save=save), *after)
-        return kompan, client, kompan.new()
+        return kompan, client, kompan.new_poem()
 
     def test_save(self):
         kompan, client, conversation = self.flow(A2)
@@ -1458,39 +1467,29 @@ class PoemsTest(unittest.TestCase):
         saved = kompan.poems.all()
         self.assertEqual([(p["tytul"], p["tekst"], p["rozmowa"], p["wersje"]) for p in saved],
                          [(SAVED_POEM[0], SAVED_POEM[1], conversation.id, [])])
-        conversation.answer(1)  # Dalej - the AI's question
-        view = conversation.view()
-        self.assertEqual((view["status"], view["tekst"]), (PYTANIE, "Piszemy dalej?"))
-        conversation.answer(1)
-        last = client.calls[1]["messages"][-1]["content"][0]["text"]
-        self.assertIn("Wybór: Tak (Wiersz „Ulewa” zapisany.)", last)
+        conversation.answer(1)  # Dalej - one session, one poem: it ends (AP: the entry screen)
+        self.assertEqual((conversation.view()["status"], len(client.calls)), ("koniec", 1))
         self.assertIn("wiersz_zapisany", kinds(conversation))
 
     def test_dont_save(self):
         kompan, client, conversation = self.flow(A2)
         conversation.answer(3)  # Nie zapisuj
-        self.assertEqual(conversation.view()["tekst"], "Piszemy dalej?")
+        self.assertEqual((conversation.view()["status"], len(client.calls)), ("koniec", 1))
         self.assertEqual(kompan.poems.all(), [])
-        conversation.answer(1)
-        self.assertIn("(Wiersz nie został zapisany.)", client.calls[1]["messages"][-1]["content"][0]["text"])
 
-    def test_fix_then_save_again_is_a_new_version(self):
+    def test_fix_before_saving(self):
         better = SAVED_POEM[1].replace("spokojnie", "z uśmiechem")
         kompan, client, conversation = self.flow(
-            said("Zmieniamy coś?", "Tak", "Nie", save=SAVED_POEM),  # the AI proposes it once more
             said("Co zmienić?", "Koniec", "Początek"),
             said("Teraz lepiej?", "Tak", "Nie", save=(SAVED_POEM[0], better)))
-        conversation.answer(1)  # Zapisz
-        conversation.answer(1)  # Dalej
-        conversation.answer(1)  # Tak
         conversation.answer(2)  # Popraw
-        self.assertIn("Popraw wiersz.", client.calls[2]["messages"][-1]["content"][0]["text"])
+        self.assertIn("Popraw wiersz.", client.calls[1]["messages"][-1]["content"][0]["text"])
         self.assertEqual(conversation.view()["tekst"], "Co zmienić?")
         conversation.answer(1)
         conversation.answer(1)  # Zapisz
-        self.assertEqual(conversation.view()["tekst"], "Zapisałem nową wersję wiersza „Ulewa”.")
+        self.assertEqual(conversation.view()["tekst"], "Zapisałem wiersz „Ulewa”.")
         [poem] = kompan.poems.all()
-        self.assertEqual((poem["tekst"], [v["tekst"] for v in poem["wersje"]]), (better, [SAVED_POEM[1]]))
+        self.assertEqual((poem["tekst"], poem["wersje"]), (better, []))
         # Another conversation, the same title - another poem
         other, _ = kompan.poems.save(SAVED_POEM[0], SAVED_POEM[1], "inna-rozmowa")
         self.assertNotEqual(other["id"], poem["id"])
@@ -1512,7 +1511,7 @@ class PoemsTest(unittest.TestCase):
 
     def test_after_a_restart(self):
         kompan, _, conversation = self.flow()
-        again = type(conversation)(conversation.directory, kompan)
+        again = reload(kompan, conversation)
         self.assertEqual((again.status, texts(again.view()["opcje"])), (ZAPIS, [SAVE, FIX, DONT_SAVE]))
 
     def test_saving_goes_first(self):
@@ -1520,7 +1519,7 @@ class PoemsTest(unittest.TestCase):
         people(data, *PEOPLE)
         kompan, _ = make(said("Coś jeszcze?", "Tak", "Nie", message=LEKI, save=SAVED_POEM), data=data,
                          send=Mailbox())
-        self.assertEqual(kompan.new().status, ZAPIS)
+        self.assertEqual(kompan.new_poem().status, ZAPIS)
 
     def test_problems(self):
         self.assertEqual(problems(said("Dobrze.", "A", "B", save=SAVED_POEM)), [])
@@ -1551,7 +1550,7 @@ class PoemsTest(unittest.TestCase):
         self.assertIn("poprawić swój zapisany wiersz „Ulewa”", opening)
         self.assertIn(SAVED_POEM[1], opening)
         # After a restart the conversation still knows which poem it fixes
-        fixing = type(fixing)(fixing.directory, kompan)
+        fixing = reload(kompan, fixing)
         fixing.answer(1)
         fixing.answer(1)  # Zapisz
         self.assertEqual(fixing.view()["tekst"], "Zapisałem nową wersję wiersza „Ulewa”.")

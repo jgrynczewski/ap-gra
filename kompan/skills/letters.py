@@ -25,7 +25,8 @@ from kreator.rozmowa import new_id
 from ..poczta import CLOSED
 from ..rozmowa import (ANYONE_ELSE, EVERYBODY, LETTER_GO_ON, LETTER_LATER, LETTER_OTHER, MAX_OPTIONS, MIN_OPTIONS,
                        MORE_PEOPLE, NEXT, NO_SKILL, SUMMARY_ANSWERS,
-                       NO, NOBODY, ONLY, PRZEKAZ, PYTANIE, SCHEMA, THATS_ALL, WHO_REPLY, YES, BLAD, LIMIT, MYSLI,
+                       NO, NOBODY, ONLY, PRZEKAZ, PYTANIE, SCHEMA, THATS_ALL, WHO_REPLY, WRITE_LETTER, YES, BLAD,
+                       LIMIT, MYSLI,
                        Conversation, ConversationError, _write_json, paged, problems, stamp)
 from .base import Work
 from .outputs import SEND
@@ -530,6 +531,7 @@ class LettersSkill:
     description = DESCRIPTION
     offer = OFFER
     offer_hint = "Sprawy (pole topic): " + ", ".join(f"„{t}”" for t in TOPICS) + "."
+    own_offer = WRITE_LETTER  # the conversation's AI must not add such an answer itself
 
     def __init__(self, kompan, settings: SkillSettings, ai: AI):
         self.kompan = kompan
