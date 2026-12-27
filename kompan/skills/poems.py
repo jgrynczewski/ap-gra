@@ -26,7 +26,7 @@ from typing import Callable
 from kreator.ai import AI
 from kreator.rozmowa import new_id
 
-from ..rozmowa import (BLAD, LIMIT, MYSLI, NO_PROPOSAL, NO_SKILL, POEM_NOT_SAVED, PYTANIE, SCHEMA, Conversation,
+from ..rozmowa import (BLAD, LETTER_GAP, LETTER_VERB, LIMIT, MYSLI, NO_PROPOSAL, NO_SKILL, POEM_NOT_SAVED, PYTANIE, SCHEMA, Conversation,
                        ConversationError, problems, stamp)
 from .base import Work
 from .outputs import SAVE
@@ -37,7 +37,9 @@ DESCRIPTION = "Pisanie wiersza albo tekstu piosenki."
 # The answer the conversation adds when its AI proposes a poem (field "skill")
 OFFER = "Napiszmy o tym wiersz"
 # The conversation's AI must not add an answer like this itself: only the system does
-OWN_OFFER = re.compile(r"\b(?:na)?pisz\w*\b.*\bwiersz|\bwiersz\w*\b.*\b(?:na)?pisz", re.I)
+# (a proposal to write a poem, as kompan/rozmowa.py WRITE_LETTER: "Napiszmy wiersz o deszczu";
+# not "Co Ania pisze o wierszach?" nor "Wiersz? Nie, napiszmy list")
+OWN_OFFER = re.compile(rf"\b{LETTER_VERB}{LETTER_GAP}wiersz\w*", re.I)
 PROMPT = (Path(__file__).resolve().parent.parent / "prompty" / "wiersze.md").read_text(encoding="utf-8")
 # The defaults in the code (AP_KOMPAN_WIERSZE_MODEL / _LIMIT_USD change them)
 DEFAULT_MODEL = "claude-opus-5-5"

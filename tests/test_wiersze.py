@@ -278,10 +278,11 @@ class OwnWritingTest(unittest.TestCase):
     def test_the_letter_pattern_only_for_writing_a_letter(self):
         from kompan.rozmowa import WRITE_LETTER
         for text in ("Napiszmy list do Ani", "Napisz maila do Ewy", "Wyślę list", "Piszmy list do Ani",
-                     "Wyślesz maila?", "Napisz, proszę, list do Ani", "List do Ani napiszemy?"):
+                     "Wyślesz maila?", "Napisz, proszę, list do Ani", "Chcesz wysłać maila?"):
             self.assertTrue(WRITE_LETTER.search(text), text)
         for text in ("Wysłuchajmy wiadomości z radia", "Napiszmy coś o listopadzie", "Wyślij wiadomość do Kuby",
-                     "Wysłuchaj listy przebojów", "Opowiedz o liście z dzieciństwa"):
+                     "Wysłuchaj listy przebojów", "Opowiedz o liście z dzieciństwa", "Co Ania pisze w mailu?",
+                     "Sprawdź, czy mail został wysłany", "Nie mail, napiszmy wiersz", "Mail? Nie, napiszmy wiersz"):
             self.assertFalse(WRITE_LETTER.search(text), text)
 
 
