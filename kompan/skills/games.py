@@ -29,7 +29,7 @@ from typing import Callable
 from kreator.ai import AI
 from kreator.wspolne import new_id
 
-from ..rozmowa import (MAX_LINES, NO_POEM, NO_PROPOSAL, NO_SKILL, PRZEKAZ, PYTANIE, SCHEMA, TEXT_LINES,
+from ..rozmowa import (MAX_LINES, MYSLI, NO_POEM, NO_PROPOSAL, NO_SKILL, PRZEKAZ, PYTANIE, SCHEMA, TEXT_LINES,
                        ConversationError, problems, text_lines)
 from ..skrzynka import NEXT
 from .base import Work
@@ -73,7 +73,7 @@ NOTHING_ELSE = {"zapamietaj": [], "pora_na_przeglad": False, "nieaktualne": [], 
                 "przekaz": NO_PROPOSAL, "szukaj": {"opcja": "", "zapytanie": ""}, "o_osobe": False,
                 "podsumowanie": False, "letter": False, "skill": NO_SKILL, "wiersz": NO_POEM}
 GAME_TITLE_CHARS = 40  # kreator/wspolne.py TITLE_CHARS: the tile on the games board
-SUMMARY_CHARS = 400  # as in the prompt; the whole idea screen must fit too (idea_problems)
+SUMMARY_CHARS = 320  # as in the prompt: with the intro and the title it fits on the screen (idea_problems)
 
 # The first message to the AI
 NEW_OPENING = "Ta osoba chce wymyślić nową grę. Zapytaj krótko, jaka ma być."
@@ -101,6 +101,7 @@ INTERFACE = {"gry_zrobmy_z_tego": OFFER, "gry_rozpocznij": ROZPOCZNIJ, "gry_inny
              "gry_brak_kreatora": NO_KREATOR}
 
 NOTICE = "gra_info"  # a screen of the code (made, not passed, limit) - AP shows it like "przekaz"
+ORDERING = "gra_zlecanie"  # ROZPOCZNIJ: the creator is being asked - AP shows "thinking", answers wait
 LIMIT_CHECK_S = 300  # the creator's limit for offering the skill: asked at most every 5 minutes
 
 
@@ -202,7 +203,10 @@ class GameSession(SkillSession):
         super().__init__(directory, kompan, games)
         self.setup.setdefault("notice", None)
         self._last_idea = NO_GAME  # the idea in the AI's last answer (set by _ask_ai, read by _valid_answer)
-        self._pending_order: dict | None = None  # ROZPOCZNIJ: asked of the creator outside the lock
+        self._ordering = False  # the creator is being asked now (answer)
+        if self.status == ORDERING:  # cut by a restart: did it reach the creator? SPRÓBUJ asks again (the same id)
+            self.setup["notice"] = self._notice_after(self.setup["order"], "blad", "")
+            self.status = NOTICE
 
     def begin(self, opening: str, back_to: str = "", closed: str = "") -> None:
         """closed - the text when no game can be made now (limit, no creator):
@@ -213,7 +217,6 @@ class GameSession(SkillSession):
                                                              "koniec": GAME_NOT_MADE}}
                 self.status = NOTICE
                 self.log.write("gry_start", powrot=back_to, zamkniete=closed)
-                self._record([closed])  # a second or two, then from the cache (as the creator did)
                 self._save()
                 return
             self._begin(opening, back_to)
@@ -249,22 +252,33 @@ class GameSession(SkillSession):
                 for step in self.steps if step.get("wybor") and step.get("gra_wybor")]
 
     def _order_later(self) -> None:
-        """ROZPOCZNIJ or RETRY (under the lock): the creator is asked after the
-        lock is let go (answer), so AP's state requests do not wait for it."""
+        """ROZPOCZNIJ or RETRY (under the lock): the status ORDERING refuses
+        other answers; the creator is asked after the lock is let go (answer),
+        so AP's state requests do not wait for it."""
         idea = self._idea() or self.setup["notice"]["idea"]
-        self._pending_order = {"tytul": idea["tytul"], "streszczenie": idea["streszczenie"],
+        self.setup["order"] = {"tytul": idea["tytul"], "streszczenie": idea["streszczenie"],
                                "rozmowa": self._choices()}
+        self.status = ORDERING
+        self._save()
 
     def answer(self, number: int) -> None:
-        self._pending_order = None
         super().answer(number)
-        order, self._pending_order = self._pending_order, None
-        if order is None:
-            return
-        result, text = self.owner.kreator.order(self.id, order)  # outside the lock: up to a few seconds
+        with self._lock:
+            if self.status != ORDERING or self._ordering:
+                return
+            self._ordering = True
+            order = self.setup["order"]
+        try:
+            result, text = self.owner.kreator.order(self.id, order)  # outside the lock: up to a few seconds
+        except Exception:  # noqa: BLE001 - never stuck in ORDERING
+            logger.exception("gry: zlecenie")
+            result, text = "blad", ""
         notice = self._notice_after(order, result, text)
         self._record([notice["tekst"], *notice["przyciski"]])
         with self._lock:
+            self._ordering = False
+            if self.status != ORDERING:
+                return
             self.log.write("gry_zlecenie", wynik=result, tytul=order["tytul"])
             self.setup["notice"] = notice
             self.status = NOTICE
@@ -295,6 +309,8 @@ class GameSession(SkillSession):
 
     def _answer(self, number: int) -> None:
         with self._lock:
+            if self.status == ORDERING:
+                return  # a second press while the creator answers
             if self.status == NOTICE:
                 buttons = self.setup["notice"]["przyciski"]
                 if not 1 <= number <= len(buttons):
@@ -321,11 +337,13 @@ class GameSession(SkillSession):
     # --- the view ---------------------------------------------------------------
 
     def can_go_back(self) -> bool:
-        if self.status == NOTICE:
+        if self.status in (NOTICE, ORDERING):
             return False
         return super().can_go_back()
 
     def _text(self) -> str:
+        if self.status == ORDERING:
+            return ""
         if self.status == NOTICE:
             return self.setup["notice"]["tekst"]
         if self._idea() is not None:
@@ -333,6 +351,8 @@ class GameSession(SkillSession):
         return super()._text()
 
     def _answers(self) -> list[str]:
+        if self.status == ORDERING:
+            return []
         if self.status == NOTICE:
             return list(self.setup["notice"]["przyciski"])
         if self._idea() is not None:
@@ -340,12 +360,14 @@ class GameSession(SkillSession):
         return super()._answers()
 
     def _fixed(self) -> list[str]:
-        return [] if self.status == NOTICE or self._idea() is not None else super()._fixed()
+        return [] if self.status in (NOTICE, ORDERING) or self._idea() is not None else super()._fixed()
 
     def view(self) -> dict:
         shown = super().view()
         if shown.get("id") == self.id and self.status == NOTICE:
             shown["status"] = PRZEKAZ  # AP shows the text and the buttons
+        elif shown.get("id") == self.id and self.status == ORDERING:
+            shown["status"] = MYSLI  # AP waits and asks again
         return shown
 
 
@@ -383,32 +405,39 @@ class GamesSkill:
         """STWÓRZ GRĘ (no context) or "Zróbmy z tego grę" (context: "sentences",
         "back_to"). The creator's limit is asked first: used up - only its text."""
         context = context or {}
-        if not context:
+        allowed, text = self.kreator.limit()
+        with self._limit_lock:
+            self._limit = (self.clock(), allowed)
+        if allowed and not context:
             unfinished = self.latest_from_board()
             if unfinished is not None:
                 unfinished.come_back()  # after a restart in the middle of the AI work: asked again
                 return unfinished
-        allowed, text = self.kreator.limit()
-        with self._limit_lock:
-            self._limit = (self.clock(), allowed)
         sentences = str(context.get("sentences", ""))[:SENTENCES_CHARS].strip()
         opening = FROM_CONVERSATION.format(sentences) if sentences else NEW_OPENING
         with self.kompan._lock:
             session = GameSession(self.directory / new_id(), self.kompan, self)
             self._sessions[session.id] = session
-            session.begin(opening, back_to=str(context.get("back_to", "")),
-                          closed="" if allowed else (text or NO_KREATOR))
-            return session
+            closed = "" if allowed else (text or NO_KREATOR)
+            session.begin(opening, back_to=str(context.get("back_to", "")), closed=closed)
+        if closed:
+            session._record([closed])  # outside the locks: a second or two, then from the cache
+        return session
 
     def latest_from_board(self, look_at: int = 5) -> GameSession | None:
-        """The newest idea started with STWÓRZ GRĘ (not from a conversation)
-        and left half way (ZAKOŃCZ, the computer turned off): STWÓRZ GRĘ goes
-        on with it, the paid answers are not lost. Only the newest few are read."""
-        newest = sorted((d.name for d in self.directory.iterdir() if (d / "stan.json").is_file()), reverse=True)
+        """Today's newest idea started with STWÓRZ GRĘ (not from a conversation)
+        and left half way (ZAKOŃCZ, the computer turned off) or waiting for
+        SPRÓBUJ: STWÓRZ GRĘ goes on with it, the paid answers are not lost.
+        From an earlier day - a new idea. Only the newest few are read."""
+        today = time.strftime("%Y%m%d")
+        newest = sorted((d.name for d in self.directory.iterdir()
+                         if d.name.startswith(today) and (d / "stan.json").is_file()), reverse=True)
         for sid in newest[:look_at]:
             session = self.get(sid)
-            if (session is not None and session.steps and session.status not in (END, NOTICE)
-                    and not session.setup.get("back_to")):
+            if session is None or not session.steps or session.setup.get("back_to") or session.status == END:
+                continue
+            notice = session.setup.get("notice") or {}
+            if session.status != NOTICE or notice.get("idea"):
                 return session
         return None
 

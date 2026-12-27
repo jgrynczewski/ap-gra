@@ -208,7 +208,64 @@ class FromTheBoardTest(unittest.TestCase):
         again = kompan.game_skill.start()
         self.assertIs(again, first)
         self.assertEqual(len(client.calls), 2)  # nothing asked again
-        self.assertEqual(kreator.asked, 1)
+        self.assertEqual(kreator.asked, 2)  # the creator's limit: each time first
+
+    def test_with_the_limit_used_up_only_its_text(self):
+        kompan, client, kreator = with_kreator(QUESTION, QUESTION)
+        first = kompan.game_skill.start()
+        choose(first, "Kosmiczna przygoda")
+        kreator.allowed, kreator.text = False, LIMIT_TEXT
+        again = kompan.game_skill.start()
+        self.assertIsNot(again, first)
+        self.assertEqual(again.view()["tekst"], LIMIT_TEXT)
+        self.assertEqual(len(client.calls), 2)
+
+    def test_an_idea_waiting_for_sprobuj_is_gone_on_with(self):
+        kompan, client, kreator = with_kreator(QUESTION, READY, kreator=FakeKreator(results=("blad",)))
+        first = kompan.game_skill.start()
+        choose(first, "Kosmiczna przygoda")
+        choose(first, ROZPOCZNIJ)
+        self.assertIn(RETRY, [o["tekst"] for o in first.view()["opcje"]])
+        self.assertIs(kompan.game_skill.start(), first)
+
+    def test_an_idea_from_an_earlier_day_is_not_gone_on_with(self):
+        kompan, client, kreator = with_kreator(QUESTION, QUESTION, QUESTION)
+        first = kompan.game_skill.start()
+        choose(first, "Kosmiczna przygoda")
+        old = first.directory.with_name("20200101-120000-ab12")
+        first.directory.rename(old)
+        kompan.game_skill._sessions.clear()
+        self.assertNotEqual(kompan.game_skill.start().directory, old)
+
+
+class OrderingTest(unittest.TestCase):
+    def test_a_second_press_while_the_creator_answers_does_nothing(self):
+        kompan, client, kreator = with_kreator(QUESTION, READY, QUESTION)
+        session = kompan.game_skill.start()
+        choose(session, "Kosmiczna przygoda")
+        calls, pressed = len(client.calls), []
+
+        def order(tid, idea):
+            session.answer(2)  # INNY POMYSŁ during the order
+            pressed.append(session.view()["status"])
+            return "ok", ""
+        kreator.order = order
+        choose(session, ROZPOCZNIJ)
+        self.assertEqual(pressed, ["mysli"])
+        self.assertEqual(len(client.calls), calls)  # no AI asked
+        self.assertIn("Tworzę grę", session.view()["tekst"])
+
+    def test_an_order_cut_by_a_restart_can_be_tried_again(self):
+        kompan, client, kreator = with_kreator(QUESTION, READY)
+        session = kompan.game_skill.start()
+        choose(session, "Kosmiczna przygoda")
+        with session._lock:
+            session._order_later()  # the computer goes off before the creator answers
+        kompan.game_skill._sessions.clear()
+        again = kompan.game_skill.get(session.id)
+        self.assertEqual([o["tekst"] for o in again.view()["opcje"]], [RETRY, BACK_TO_IDEA])
+        choose(again, RETRY)
+        self.assertEqual(kreator.orders[-1][0], session.id)  # the same id: the creator makes it once
 
     def test_a_finished_idea_is_not_gone_on_with(self):
         kompan, client, kreator = with_kreator(QUESTION, READY, QUESTION)
