@@ -1983,7 +1983,8 @@ class Conversation:
                     # Answered in part: it still waits, and the next letter here goes to the same
                     # topic. Not asked about by the code again in this conversation - the AI knows
                     kompan.correspondence.update(message["id"], ogloszona=True, w_rozmowie=True,
-                                                 wspomniana_w=self.id, przypomniana_w=self.id)
+                                                 wspomniana_w=self._reminder_id(),
+                                                 przypomniana_w=self._reminder_id())
                     self.info += QUESTIONS_LEFT.format(writer(message), "; ".join(left))
                     self.log.write("pytania_bez_odpowiedzi", id=message["id"], pytania=left)
                     self.reply_to = kompan.reply_context(message)
@@ -2032,6 +2033,10 @@ class Conversation:
             self.kompan.correspondence.update(message["id"], wspomniana_w=self.id)
         names = list(dict.fromkeys(writer(m) for m in postponed))
         return news + (MAIL_POSTPONED.format(", ".join(names)) if names else "")
+
+    def _reminder_id(self) -> str:
+        """The conversation a message told about here counts as told in (wspomniana_w, przypomniana_w)."""
+        return self.id
 
     def _mail_to_offer(self) -> dict | None:
         """What "pora_na_wiadomosc" opens: a new message, else one put off for

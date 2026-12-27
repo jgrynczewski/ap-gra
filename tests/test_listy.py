@@ -594,6 +594,30 @@ class FromConversationTest(unittest.TestCase):
         self.assertIn("(Wiadomość wysłana do: Mama.)", last)
         self.assertEqual(conversation.view()["tekst"], AFTER["wypowiedz"])
 
+    def test_a_partly_answered_message_is_not_reminded_again_in_the_conversation(self):
+        # ablelab-plany #161: marked with the conversation it goes back to, not the letter
+        partly = said("Dobrze.", "Dalej", "Koniec", letter=True,
+                      message=("Wysłać?", "Przyjdę w niedzielę.", ["Mama"], "Cześć Mamo,"))
+        partly["przekaz"]["unanswered"] = ["Co ugotować?", "Kogo zaprosić?"]
+        kompan, client, _ = setup(said("Co robimy?", "Przeczytajmy wiadomość od Mamy", "Nic"),
+                                  SUMMED_UP, MORE, partly, AFTER)
+        kompan.correspondence.receive(mail(body="Przyjdziesz? Co ugotować? Kogo zaprosić? O której?"))
+        conversation = kompan.new()
+        choose(conversation, "Przeczytajmy wiadomość od Mamy")
+        choose(conversation, "Odpowiedz")
+        session = conversation.active()
+        choose(session, YES)
+        choose(session, YES)
+        choose(session, SHOW)
+        choose(session, SEND)
+        choose(session, NEXT)
+        message = kompan.correspondence.postponed()[0]
+        self.assertEqual((message["wspomniana_w"], message["przypomniana_w"]), (conversation.id, conversation.id))
+        last = told(client)
+        self.assertIn("zostały pytania bez odpowiedzi: Co ugotować?; Kogo zaprosić?", last)
+        self.assertNotIn("Czeka odłożona wiadomość", last)  # told once, as questions left
+        self.assertIsNone(conversation._mail_to_offer())  # "pora_na_wiadomosc" does not offer it again
+
     def test_reading_a_message_and_napisz_dalej(self):
         # NAPISZ DALEJ at the user's own message, in WIADOMOŚCI: Listy, in its topic
         kompan, client, _ = setup(DETAILS)

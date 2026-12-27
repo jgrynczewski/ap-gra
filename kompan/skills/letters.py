@@ -355,6 +355,11 @@ class LetterSession(Conversation):
 
     # --- what differs from a conversation -----------------------------------
 
+    def _reminder_id(self) -> str:
+        # Told about in the conversation it goes back to, so that one does not remind of it
+        # again (ablelab-plany #161); from NAPISZ LIST - this letter
+        return self.setup.get("back_to") or self.id
+
     def _ask_ai(self, messages: list[dict], cancelled: Callable[[], bool] | None) -> dict:
         # The notes are in the first message (Conversation._messages), no state of the mail here
         answer = self._ai().ask(self.log, LETTERS, self.kompan.system(PROMPT, known=self.told["known"]),
