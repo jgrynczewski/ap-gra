@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from engine.screen import MAX_LINES, PARAGRAPH_GAP
 
 from . import zalaczniki
-from .poczta import (CLOSED, FROM, NEW, WAITING, Correspondence, attachments_text, bounce_news, group_news,
+from .poczta import (CLOSED, FROM, NEW, WAITING, Correspondence, ad_news, attachments_text, bounce_news, group_news,
                      mail_lines, names_and, parts, readable, writer)
 
 ZONE = ZoneInfo("Europe/Warsaw")
@@ -40,6 +40,8 @@ CLOSED_TEXT = "Dobrze. Gdyby jednak trzeba było odpowiedzieć, znajdziesz ją w
 NEW_MARK = " (nowa)"
 MACHINE = " To wiadomość automatyczna."
 MACHINE_NO_REPLY = " To wiadomość automatyczna, nie da się na nią odpowiedzieć."
+# A reply to the user's ad from someone not on the list (poczta.ad_reply)
+NEW_PERSON = " To nowa osoba, nie ma jej na Twojej liście."
 MAIL_BUTTON = "Wiadomości"
 # A mail of the user that did not reach someone: instead of Odpowiedz
 FORWARD = "Poproś kogoś o przekazanie"
@@ -63,13 +65,14 @@ TEXTS = {"dalej_poczta": NEXT, "odpowiedz": REPLY, "jeszcze_raz": AGAIN, "poznie
 POCZTA, KONIEC, ROZMOWA = "poczta", "koniec", "rozmowa"
 
 
-def announcement(names: list[str], count: int, bounce: dict | None = None) -> str:
+def announcement(names: list[str], count: int, bounce: dict | None = None, only: dict | None = None) -> str:
     """At the entry of Kompan: "Masz nową wiadomość. Pisze Mama." bounce - the
-    only new message is a bounce: "Twoja wiadomość do: Tomek nie doszła." """
+    only new message is a bounce: "Twoja wiadomość do: Tomek nie doszła."
+    only - the only new message (a reply to an ad says so)."""
     if count == 1 and bounce:
         return bounce_news(bounce)
     if count == 1:
-        return f"Masz nową wiadomość. Pisze {names[0]}."
+        return f"Masz nową wiadomość. Pisze {names[0]}{ad_news(only or {})}."
     if len(names) == 1:
         return f"Masz nowe wiadomości. Pisze {names[0]}."
     return f"Masz nowe wiadomości. Piszą: {', '.join(names)}."
@@ -88,7 +91,7 @@ def entry_news(correspondence: Correspondence, new: list[dict]) -> str:
             rest += fresh
     if rest:
         names = list(dict.fromkeys(writer(m) for m in rest))
-        said.insert(0, announcement(names, len(rest), rest[0] if rest[0].get("zwrot") else None))
+        said.insert(0, announcement(names, len(rest), rest[0] if rest[0].get("zwrot") else None, rest[0]))
     return " ".join(said)
 
 
@@ -165,8 +168,9 @@ def header(message: dict) -> str:
         machine = MACHINE_NO_REPLY if message.get("bez_odpowiedzi") else MACHINE if message.get("automat") else ""
         replied = reminder(message["odpowiedz_na"]) if message.get("odpowiedz_na") else ""
         others = ALSO_GOT.format(names_short([o["imie"] for o in message["inni"]])) if message.get("inni") else ""
+        new_person = NEW_PERSON if message.get("nowa_osoba") else ""
         return (f"Pisze {message['osoba']}, {when(message['czas'])}. Temat: {message['temat']}."
-                f"{others}{machine}{replied}")
+                f"{new_person}{others}{machine}{replied}")
     names = names_short([message["osoba"], *[o["imie"] for o in message.get("inni", [])]])
     failed = NOT_DELIVERED.format(message["nie_doszla"]["powod"]) if message.get("nie_doszla") else ""
     return f"Twoja wiadomość do: {names}, {when(message['czas'])}. Temat: {message['temat']}.{failed}"
