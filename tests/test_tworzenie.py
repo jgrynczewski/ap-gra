@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from tests.test_kreator import Q1, S1, FakeClient, TestClient  # noqa: E402 - also sets AP_GRA_DATA
+from tests.test_kreator import FakeClient, TestClient  # noqa: E402 - also sets AP_GRA_DATA
 
 from engine import voice  # noqa: E402
 from engine.scenario import load  # noqa: E402
@@ -195,14 +195,13 @@ class ApiTest(unittest.TestCase):
         import kreator.app as kreator_app
 
         app = kreator_app.app
-        ai = AI(client=FakeClient(Q1, S1, OUTLINE, scenario(), OK))
-        app.state.ai, app.state.narrator, app.state.run = ai, None, (lambda work: work())
+        ai = AI(client=FakeClient(OUTLINE, scenario(), OK))
+        app.state.ai, app.state.narrator = ai, None
         app.state.workshop = Workshop(kreator_app.DATA, ai, run=lambda work: work())
         client = TestClient(app)
-        cid = client.post("/v1/kreator/rozmowy").json()["id"]
-        client.post(f"/v1/kreator/rozmowy/{cid}/odpowiedz", json={"opcja": 1})  # Kryminał -> S1
-        view = client.post(f"/v1/kreator/rozmowy/{cid}/odpowiedz", json={"opcja": 1}).json()  # Rozpocznij
-        self.assertEqual(view["status"], "zatwierdzona")
+        cid = "20261227-160000-ab12"  # the id of a Kompan session (the skill Gry)
+        view = client.post("/v1/kreator/zadania", json={"id": cid, **IDEA}).json()
+        self.assertEqual(view["id"], cid)
         made = client.get(f"/v1/kreator/gry/{cid}").json()
         self.assertEqual((made["status"], made["tytul"], made["gra"]), (GOTOWA, TITLE, game_id(cid)))
         self.assertIn(made, client.get("/v1/kreator/gry").json()["gry"])

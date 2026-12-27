@@ -20,7 +20,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from kreator.rozmowa import new_id
+from kreator.wspolne import new_id
 
 logger = logging.getLogger("kompan.wiersze")
 

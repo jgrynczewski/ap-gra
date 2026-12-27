@@ -227,6 +227,17 @@ Umiejętność `wiersze` (`kompan/skills/poems.py`, prompt `kompan/prompty/wiers
 - **Ekrany zapisu** (wiersz w częściach, Zapisz / Popraw / Nie zapisuj) i pliki wierszy bez zmian (niżej „Wiersze”). Sesje w `dane-kompan/pisanie_wierszy/<id>/`. Rozmowy z wierszem sprzed aktualizacji (stare Napisz wiersz / Popraw z Kompanem, wiersz w trakcie zapisu) zachowują pole `wiersz` i dostają zasady zapisu w pierwszej wiadomości (`OLD_POEM_SCHEMA`, `OLD_POEM_RULES`), więc ich wiersz da się zapisać
 - Testy: `tests/test_wiersze.py`, zapis w `tests/test_kompan.py` (`PoemsTest`)
 
+### Gry (2026-12-27, ablelab-plany#170)
+
+Umiejętność `gry` (`kompan/skills/games.py`, prompt `kompan/prompty/gry.md`): wymyślanie gry przygodowej. Rozmowa o pomyśle przeszła tu z kreatora; grę dalej robi kreator (`POST /v1/kreator/zadania`), który pilnuje też limitu gier (1 dziennie, 5 w tygodniu).
+- **Wspólna część** z Wierszami: `kompan/skills/session.py` (`SkillSession`: własny prompt, schemat, AI, jedna praca na sesję, powrót do rozmowy, WRÓĆ na pierwszym pytaniu z rozmowy)
+- **Model i koszty:** domyślnie `claude-opus-5-5` i 2 $ dziennie w ramach wspólnego limitu; `AP_KOMPAN_GRY_MODEL`, `_WYSILEK`, `_LIMIT_USD`; koszty pod `gry`. Samo robienie gry dalej poza limitem Kompana
+- **Wiedza tylko jako tło, nigdy granica** (właściciel 2026-12-27): AI proponuje gry o czymkolwiek, jak dotąd kreator. **Prawdziwych osób w grach nie ma**, także na prośbę
+- **Przebieg:** pytania jak w rozmowie (z Blisko / Inne propozycje / Zmień temat) → pomysł w polu `gra` (tytuł do 40 znaków, streszczenie) → ekran z tytułem i streszczeniem, **Rozpocznij** / **Inny pomysł** → Rozpocznij: kreator dostaje pomysł z wyborami użytkownika → „Tworzę grę „…”…”, Dalej → koniec sesji. Kreator nieosiągalny: „Spróbuj jeszcze raz” / „Wróć do pomysłu”; limit w międzyczasie: jego tekst, Dalej. Ekrany kodu mają status `przekaz`
+- **Wejścia:** STWÓRZ GRĘ na planszy GRY PRZYGODOWE (`{"umiejetnosc": "gry"}`; koniec sesji wraca na planszę gier). Limit gier wyczerpany albo brak kreatora: tylko ekran z tekstem, bez AI. Z rozmowy „Zróbmy z tego grę” (pole `skill`, `sentences`), na zasadach Wierszy, i tylko gdy wolno zrobić grę (limit kreatora sprawdzany najwyżej co 5 minut) i limit `gry` nie jest wyczerpany
+- **Adres kreatora:** `AP_KOMPAN_KREATOR_URL`, domyślnie `http://ap-gra-kreator:8767` (sieć kontenerów); instancja testowa domyślnie bez kreatora, żeby test nie zrobił gry na prawdziwej planszy
+- Sesje w `dane-kompan/gry/<id>/`; `<id>` to też identyfikator gry w kreatorze. Testy: `tests/test_gry.py`
+
 ### Przejścia między umiejętnościami (2026-12-24, ablelab-plany#145, część D)
 
 Jedna droga pisania listów: **Rozmowa nie pisze listów sama**, robią to Listy. Stare pisanie listów w rozmowie (podsumowanie, list po kawałku, „Odłóż list” z powrotem w następnej rozmowie, `odlozony_list.json`, pole `przekaz` w zwykłej rozmowie) usunięte w tej samej aktualizacji. Wyjątek (decyzja właściciela 2026-12-24, potwierdzona przy Wierszach 2026-12-27): **Wyślij komuś przy zapisanym wierszu** zostaje w rozmowie, ze starym polem `przekaz` (tylko w tej rozmowie AI dostaje to pole w schemacie).

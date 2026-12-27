@@ -26,7 +26,7 @@ tools/statystyki.py  podsumowanie rozgrywek z logów dane/rozgrywki/ (ile gier, 
 tools/stan.py        alarm: stan komputera z AP dla healthchecks.io co 5 min, pauza przy wyłączaniu (poza Dockerem; tools/systemd/README.md)
 api/                 HTTP API (FastAPI) - cienka warstwa nad silnikiem, bez sesji
 kreator/             kreator gier z AI (osobna usługa ap-gra-kreator, port 8767): ai.py - jedyne wywołanie AI
-                     z logiem, rozmowa.py - pytania, WRÓĆ, podsumowanie; tworzenie.py - gra z pomysłu
+                     z logiem, limity.py - ile gier; tworzenie.py - gra z pomysłu (pomysł z Kompana, umiejętność Gry)
                      (zarys, scenariusz, kontrola, animacja, nagrania, publikacja); prompty/ - polecenia dla AI
 rysownik/            animacje gier z kreatora: usługa ap-gra-rysownik (bez sieci) uruchamia kod rysujący od AI
                      i robi klatki; zapasowy.py - nasz obrazek, gdy animacja się nie uda

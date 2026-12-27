@@ -97,36 +97,26 @@ Lista - `engine/voice.py` (`INTERFACE`); nowy przycisk = nowy wpis, nagranie pow
 
 ## Kreator gier (`ap-gra-kreator`, port 8767)
 
-Osobna usługa z tego samego obrazu ([`kreator-gier.md`](kreator-gier.md)): jedyna z kluczem API (plik `.env`, wzór w `.env.example`). Każde zapytanie wraca od razu; AI pracuje w tle, a klient co sekundę pyta o stan rozmowy.
+Osobna usługa z tego samego obrazu ([`kreator-gier.md`](kreator-gier.md)): klucz API w pliku `.env` (wzór w `.env.example`). Każde zapytanie wraca od razu. **Rozmowa o pomyśle na grę jest od ablelab-plany#170 w Kompanie** (umiejętność Gry, `kompan/skills/games.py`); kreator przyjmuje gotowy pomysł i robi grę. Dawne `/v1/kreator/rozmowy` usunięte.
 
 | Metoda i ścieżka | Wejście | Wyjście |
 |---|---|---|
-| `GET /v1/kreator/health` | - | `{"ok", "ai", "nagrania", "interface"}` - `ai`: czy jest klucz; `interface`: stałe przyciski planszy rozmowy z nagraniami |
-| `POST /v1/kreator/rozmowy` | - | stan nowej rozmowy (zwykle `mysli`); po wyczerpanym limicie gier (`kreator/limity.py`) bez rozmowy: `status` `limit`, `id` puste, w `tekst` kiedy następna gra |
-| `GET /v1/kreator/rozmowy/<id>` | - | stan rozmowy |
-| `POST /v1/kreator/rozmowy/<id>/odpowiedz` | `{"opcja": 2}` | stan (zwykle `mysli`) |
-| `POST /v1/kreator/rozmowy/<id>/wroc` | - | poprzednie pytanie, bez pytania AI |
-| `POST /v1/kreator/rozmowy/<id>/przerwij` | - | stan `przerwana` |
+| `GET /v1/kreator/health` | - | `{"ok", "ai", "nagrania", "interface"}` - `ai`: czy jest klucz; `interface`: teksty planszy GRY PRZYGODOWE z nagraniami (`stworz_gre`, `w_trakcie`, `nieudana`) |
+| `GET /v1/kreator/limit` | - | `{"wolno", "tekst"}` - czy można teraz zrobić grę (`kreator/limity.py`); `tekst` - kiedy następna |
+| `POST /v1/kreator/zadania` | `{"id", "tytul", "streszczenie", "rozmowa": [{"pytanie", "odpowiedz"}]}` | stan tworzenia gry (niżej); `id` - sesja Kompana (jedna sesja = jedna gra; ten sam `id` jeszcze raz zwraca tę samą grę); limit wyczerpany → 409 `{"error": tekst, "limit": true}`; zły pomysł → 422 |
 | `GET /v1/kreator/gry` | - | `{"gry": [...]}` - gry tworzone przez kreator (w toku, gotowe, nieudane) |
 | `GET /v1/kreator/gry/<id>` | - | stan tworzenia jednej gry (`<id>` - identyfikator rozmowy) |
 | `GET /v1/kreator/audio/<nazwa>.wav` | - | nagranie (adres ze stanu) |
 
-Stan: `{"id", "status", "tekst", "audio", "opcje": [{"numer", "tekst", "audio"}], "mozna_wrocic", "pytanie_nr", "tytul"}`.
-
-- `status`: `mysli` (AI pracuje - plansza mówi „Myślę...”, klient pyta ponownie), `pytanie` (pytanie AI; ostatnia opcja to zawsze „Inne propozycje”), `podsumowanie` (tytuł i streszczenie w `tekst`; opcje „Rozpocznij”, „Inny pomysł”), `blad` (AI zawiodło - WRÓĆ pokazuje ostatnie pytanie, żeby wybrać jeszcze raz), `przerwana`, `zatwierdzona` (wybrano „Rozpocznij” - gra zaczyna się tworzyć w tle).
-- Odpowiedź lub WRÓĆ niepasujące do stanu → 409 `{"error"}`; nieznana rozmowa → 404.
-- Nagrania pytania i opcji powstają, zanim pytanie zostanie pokazane (`audio: null`, gdy się nie udało - klient czyta własnym głosem).
-- Historia: `dane/rozmowy/<id>/log.jsonl` - każde zapytanie do AI (całe), każda odpowiedź AI (z tokenami i identyfikatorem zapytania), każdy wybór, WRÓĆ, przerwanie i błąd; `stan.json` - bieżący stan. Rozmowy są w pamięci usługi: po restarcie kontenera klient zaczyna nową rozmowę (logi zostają).
-
 ### Tworzenie gry
 
-„Rozpocznij” zleca stworzenie gry. Gry powstają w tle po kolei, jedna naraz: zarys → scenariusz (sprawdzany jak nasze gry, błędy wracają do AI) → kontrola fabuły → animacja (kod od AI uruchamia `ap-gra-rysownik` - bez sieci, z limitami; gdy się nie uda - nasz nieruchomy obrazek) → nagrania → publikacja. Wyniki kroków są w `dane/zadania/<id>/`, więc po wyłączeniu komputera praca rusza od kroku, na którym stanęła. Gotowa gra pojawia się w `dane/gry/g<id>/` i od razu na liście `GET /v1/games` (`builtin: false`).
+„Rozpocznij” w Kompanie zleca stworzenie gry (`POST /v1/kreator/zadania`). Gry powstają w tle po kolei, jedna naraz: zarys → scenariusz (sprawdzany jak nasze gry, błędy wracają do AI) → kontrola fabuły → animacja (kod od AI uruchamia `ap-gra-rysownik` - bez sieci, z limitami; gdy się nie uda - nasz nieruchomy obrazek) → nagrania → publikacja. Wyniki kroków są w `dane/zadania/<id>/`, więc po wyłączeniu komputera praca rusza od kroku, na którym stanęła. Gotowa gra pojawia się w `dane/gry/g<id>/` i od razu na liście `GET /v1/games` (`builtin: false`).
 
 Stan tworzenia: `{"id", "gra", "tytul", "status", "krok", "krok_nr", "krokow", "utworzona"}`.
 
-- `status`: `w_toku`, `gotowa`, `nieudana`; `gra` - identyfikator gry w `/v1/games` (`g` + identyfikator rozmowy, `-` zamienione na `_`); `krok` - bieżący krok (`zarys`, `scenariusz`, `kontrola`, `animacja`, `nagrania`, `publikacja`), przy `nieudana` - krok, na którym się nie udało.
-- Komunikaty głosowe (w `interface` z `/v1/kreator/health`): `tworze` - po „Rozpocznij”, `w_trakcie` - gra jeszcze się tworzy, `nieudana`; `wybrales` - „Twój wybór:” jak w grze.
-- Historia tworzenia (każde zapytanie do AI i odpowiedź, odrzucone scenariusze z błędami, kroki) trafia do tego samego logu co rozmowa: `dane/rozmowy/<id>/log.jsonl`; kopia w grze (`rozmowa.jsonl`).
+- `status`: `w_toku`, `gotowa`, `nieudana`; `gra` - identyfikator gry w `/v1/games` (`g` + identyfikator sesji Kompana, `-` zamienione na `_`); `krok` - bieżący krok (`zarys`, `scenariusz`, `kontrola`, `animacja`, `nagrania`, `publikacja`), przy `nieudana` - krok, na którym się nie udało.
+- Komunikaty głosowe (w `interface` z `/v1/kreator/health`): `w_trakcie` - gra jeszcze się tworzy, `nieudana`.
+- Historia tworzenia (każde zapytanie do AI i odpowiedź, odrzucone scenariusze z błędami, kroki): `dane/rozmowy/<id>/log.jsonl`; kopia w grze (`rozmowa.jsonl`). Rozmowa o pomyśle - w Kompanie, `dane-kompan/gry/<id>/`.
 
 ## Kompan (`ap-gra-kompan`, port 8768)
 

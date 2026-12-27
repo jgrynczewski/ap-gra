@@ -668,7 +668,7 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(view["opcje"][-1]["tekst"], THATS_ALL)
             self.assertEqual(api.get(f"/v1/kompan/rozmowy/{view['id']}").json()["tekst"], view["tekst"])
             self.assertEqual(api.post(f"/v1/kompan/rozmowy/{view['id']}/wroc").status_code, 409)
-            self.assertEqual(api.post("/v1/kompan/rozmowy", json={"umiejetnosc": "gry"}).status_code, 422)
+            self.assertEqual(api.post("/v1/kompan/rozmowy", json={"umiejetnosc": "nieznana"}).status_code, 422)
             self.assertIn("listy_do_kogo", api.get("/v1/kompan/health").json()["interface"])
         finally:
             app.state.kompan = old
