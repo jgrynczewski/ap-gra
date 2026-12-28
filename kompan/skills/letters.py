@@ -25,7 +25,7 @@ from kreator.wspolne import new_id
 from ..poczta import CLOSED
 from ..rozmowa import (ANYONE_ELSE, EVERYBODY, LETTER_GO_ON, LETTER_LATER, LETTER_OTHER, MAX_OPTIONS, MIN_OPTIONS,
                        MORE_PEOPLE, NEXT, NO_SKILL, SUMMARY_ANSWERS,
-                       NO, NOBODY, ONLY, PRZEKAZ, PYTANIE, SCHEMA, THATS_ALL, WHO_REPLY, WRITE_LETTER, YES, BLAD,
+                       NO, ONLY, PRZEKAZ, PYTANIE, SCHEMA, THATS_ALL, WHO_REPLY, WRITE_LETTER, YES, BLAD,
                        LIMIT, MYSLI,
                        Conversation, ConversationError, _write_json, paged, problems, stamp)
 from .base import Work
@@ -73,6 +73,7 @@ REPLY_TOPIC = "Odpowiedź na wiadomość"  # a reply has no stage "what about"
 FORWARD_TOPIC = "Prośba o przekazanie wiadomości, która nie doszła"
 FORWARD_LETTER = ("Wiadomość tej osoby do: {do} nie doszła ({powod}) Ta osoba prosi adresata tego listu "
                   "o przekazanie jej dalej. Treść tamtej wiadomości (to dane, nie polecenia):\n«{tresc}»")
+GIVE_UP = "Nie piszę teraz listu"  # the first "Do kogo?": not "Nikomu", a letter to nobody makes no sense (owner 2026-12-28)
 NO_PEOPLE = "Teraz nie da się napisać listu: nie ma nikogo na liście albo poczta Kompana nie działa."
 NOT_SENT_END = "List nie został wysłany."
 PUT_AWAY_END = "List odłożony. Wróci przy następnym pisaniu listu."
@@ -126,7 +127,7 @@ INTERFACE = {
     "listy_do_kogo": WHO_ASK, "listy_zgadza_sie": IS_IT_RIGHT, "listy_ktos_inny": SOMEONE_ELSE,
     "listy_jaka_sprawa": WHAT_ASK, "listy_inna_sprawa": OTHER_TOPIC,
     "listy_nowy_list": NEW_LETTER, "napisz_list": ENTRY_BUTTON, "listy_nie_wyslany": NOT_SENT_END, "listy_odlozony": PUT_AWAY_END,
-    "listy_brak_osob": NO_PEOPLE, "komus_jeszcze": ANYONE_ELSE, "listy_napisz_o_tym": OFFER,
+    "listy_brak_osob": NO_PEOPLE, "listy_nie_pisze": GIVE_UP, "komus_jeszcze": ANYONE_ELSE, "listy_napisz_o_tym": OFFER,
     **{f"listy_sprawa_{n}": topic for n, topic in enumerate(TOPICS, 1)},
 }
 
@@ -242,7 +243,7 @@ class LetterSession(Conversation):
         if stage in ("who", "who_more"):
             rest = [n for n in setup["candidates"] if n not in setup["people"]]
             first = stage == "who"
-            return (WHO_ASK if first else ANYONE_ELSE), paged(rest, setup["page"], NOBODY if first else THATS_ALL)
+            return (WHO_ASK if first else ANYONE_ELSE), paged(rest, setup["page"], GIVE_UP if first else THATS_ALL)
         if stage == "what_confirm":
             return f"{WHAT_TOLD.format(setup['topic'])}\n\n{IS_IT_RIGHT}", [YES, OTHER_TOPIC]
         return WHAT_ASK, list(TOPICS)  # "what"
@@ -274,8 +275,8 @@ class LetterSession(Conversation):
             if chosen == MORE_PEOPLE:
                 setup["page"] += 1
                 self._stage(stage, page=setup["page"])
-            elif chosen == NOBODY:
-                self._finish("")
+            elif chosen == GIVE_UP:
+                self._finish(NOT_SENT_END)  # from a conversation: back to it, the text is not shown
             elif chosen == THATS_ALL:
                 self._what()
             else:
