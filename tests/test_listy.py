@@ -17,7 +17,7 @@ from test_kreator import FakeClient  # noqa: E402
 
 from kompan.koszty import CONVERSATION, Costs  # noqa: E402
 from kompan.rozmowa import (DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, LETTER_GO_ON, LETTER_LATER,  # noqa: E402
-                            LETTER_OTHER, LIMIT, NEXT, NO, NOBODY, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES,
+                            LETTER_OTHER, LIMIT, NEXT, NO, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES,
                             ZMIEN_TEMAT, Kompan)
 from kompan.rozmowa import PROMPT as CONVERSATION_PROMPT  # noqa: E402
 from kompan.skills.letters import (DESCRIPTION, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, TAKEN_OVER_INFO,  # noqa: E402
@@ -90,7 +90,7 @@ class WholeLetterTest(unittest.TestCase):
         view = session.view()
         # The stages before the AI: AP shows them like passing on (no fixed buttons, no WRÓĆ)
         self.assertEqual((view["status"], view["tekst"]), (PRZEKAZ, WHO_ASK))
-        self.assertEqual(texts(view["opcje"]), ["Mama", "Jurek", "Sąsiad", NOBODY])
+        self.assertEqual(texts(view["opcje"]), ["Mama", "Jurek", "Sąsiad"])  # no "Nikomu": a letter needs somebody
         self.assertEqual((view["stale"], view["mozna_wrocic"]), ([], False))
         view = choose(session, "Mama")
         self.assertEqual(texts(view["opcje"]), ["Jurek", "Sąsiad", THATS_ALL])  # Komuś jeszcze?
@@ -167,7 +167,7 @@ class WholeLetterTest(unittest.TestCase):
         choose(session, SEND)
         self.assertEqual(sorted(m[0] for m in mailbox.mails), ["jurek@example.com", "mama@example.com"])
 
-    def test_dont_send_and_nobody_end_the_letter(self):
+    def test_dont_send_ends_the_letter(self):
         kompan, client, mailbox = setup(SUMMED_UP, MORE, LETTER)
         session = to_mama(kompan)
         choose(session, YES)
@@ -175,8 +175,6 @@ class WholeLetterTest(unittest.TestCase):
         view = choose(session, DONT_SEND)
         self.assertEqual((view["status"], view["tekst"]), (END, NOT_SENT_END))
         self.assertEqual(mailbox.mails, [])
-        session = kompan.letters.start()
-        self.assertEqual(choose(session, NOBODY)["status"], END)
 
     def test_a_letter_without_text_and_answers_is_taken(self):
         # The real AI (2026-12-21): the letter with an empty text and no answers -
@@ -728,6 +726,18 @@ class ApiTest(unittest.TestCase):
         finally:
             app.state.kompan = old
 
+
+
+class PagedTest(unittest.TestCase):
+    def test_pages_without_a_last_button(self):
+        from kompan.rozmowa import MAX_OPTIONS, MORE_PEOPLE, paged
+        names = [f"Osoba {i}" for i in range(MAX_OPTIONS + 2)]
+        self.assertEqual(paged(names[:MAX_OPTIONS], 0, None), names[:MAX_OPTIONS])
+        first, second = paged(names, 0, None), paged(names, 1, None)
+        self.assertEqual(len(first), MAX_OPTIONS)
+        self.assertEqual(first[-1], MORE_PEOPLE)
+        self.assertEqual(set(first[:-1]) | set(second[:-1]), set(names))
+        self.assertEqual(paged(names, 0, THATS_ALL)[-2:], [MORE_PEOPLE, THATS_ALL])
 
 if __name__ == "__main__":
     unittest.main()

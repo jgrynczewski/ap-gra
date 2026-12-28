@@ -25,7 +25,7 @@ from kreator.wspolne import new_id
 from ..poczta import CLOSED
 from ..rozmowa import (ANYONE_ELSE, EVERYBODY, LETTER_GO_ON, LETTER_LATER, LETTER_OTHER, MAX_OPTIONS, MIN_OPTIONS,
                        MORE_PEOPLE, NEXT, NO_SKILL, SUMMARY_ANSWERS,
-                       NO, NOBODY, ONLY, PRZEKAZ, PYTANIE, SCHEMA, THATS_ALL, WHO_REPLY, WRITE_LETTER, YES, BLAD,
+                       NO, ONLY, PRZEKAZ, PYTANIE, SCHEMA, THATS_ALL, WHO_REPLY, WRITE_LETTER, YES, BLAD,
                        LIMIT, MYSLI,
                        Conversation, ConversationError, _write_json, paged, problems, stamp)
 from .base import Work
@@ -242,7 +242,7 @@ class LetterSession(Conversation):
         if stage in ("who", "who_more"):
             rest = [n for n in setup["candidates"] if n not in setup["people"]]
             first = stage == "who"
-            return (WHO_ASK if first else ANYONE_ELSE), paged(rest, setup["page"], NOBODY if first else THATS_ALL)
+            return (WHO_ASK if first else ANYONE_ELSE), paged(rest, setup["page"], None if first else THATS_ALL)  # a letter to nobody makes no sense: WRÓĆ/ZAKOŃCZ leave
         if stage == "what_confirm":
             return f"{WHAT_TOLD.format(setup['topic'])}\n\n{IS_IT_RIGHT}", [YES, OTHER_TOPIC]
         return WHAT_ASK, list(TOPICS)  # "what"
@@ -274,8 +274,6 @@ class LetterSession(Conversation):
             if chosen == MORE_PEOPLE:
                 setup["page"] += 1
                 self._stage(stage, page=setup["page"])
-            elif chosen == NOBODY:
-                self._finish("")
             elif chosen == THATS_ALL:
                 self._what()
             else:

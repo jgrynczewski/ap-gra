@@ -598,14 +598,16 @@ def offer_number(answer: dict) -> int:
     return len(answer["opcje"]) + bool((answer.get("szukaj") or NO_SEARCH)["zapytanie"]) + 1
 
 
-def paged(names: list[str], page: int, last: str) -> list[str]:
-    """People to choose, a page of them with "Inne osoby" when they do not fit."""
-    if len(names) <= MAX_OPTIONS - 1:
-        return names + [last]
-    per = MAX_OPTIONS - 2  # room for "Inne osoby" and the last button
+def paged(names: list[str], page: int, last: str | None) -> list[str]:
+    """People to choose, a page of them with "Inne osoby" when they do not fit;
+    last - the button after them (None = no such button)."""
+    tail = [last] if last else []
+    if len(names) <= MAX_OPTIONS - len(tail):
+        return names + tail
+    per = MAX_OPTIONS - 1 - len(tail)  # room for "Inne osoby" and the last button
     pages = -(-len(names) // per)
     start = page % pages * per
-    return names[start:start + per] + [MORE_PEOPLE, last]
+    return names[start:start + per] + [MORE_PEOPLE, *tail]
 
 
 def problems(answer: dict, people: list[str] = (), sent: list[str] = (),
