@@ -7,7 +7,9 @@ when all is well, /fail with a short reason ("kompan: timeout") when not.
 On a normal shutdown the check is paused (--pause), so a computer switched
 off sends no alarm; the first ping after the start resumes it. Silence
 without a pause (a hang, no internet) is an alarm after the grace time set
-in healthchecks.io. Kompan answering, but its mailbox failing for 30 min or
+in healthchecks.io - but not on battery: a laptop on battery goes to sleep
+by itself after a while of no use (or runs flat), so there every ping is
+followed by a pause and only failures are alarms. Kompan answering, but its mailbox failing for 30 min or
 its AI without credit, is a failure too (stage 2).
 
 Only technical data go out: service names, "ok" / a reason / an HTTP code.
@@ -65,6 +67,7 @@ MIN_FREE_GB = 2.0
 AP_PROCESS = r"python.*ap\.py"  # pgrep -f: AP is "python ap.py" (Python 2.7)
 BOOT_GRACE_MIN = 10.0
 MAIL_SILENT_MIN = 30  # Kompan's mailbox failing this long - an alarm (one failure is no news)
+POWER = Path("/sys/class/power_supply")
 AI_FATAL = {"no_credit": "brak środków", "AuthenticationError": "zły klucz"}  # until an answer comes
 
 
@@ -219,7 +222,21 @@ def pause(config: dict, sender=send) -> bool:
                   headers={"X-Api-Key": config["api_key"]}, tries=1)
 
 
-def run(config: dict, dry_run: bool = False, uptime=uptime_min, checks=problems, sender=send) -> int:
+def on_battery(power: Path = POWER) -> bool:
+    """A laptop with its charger unplugged. A computer without a mains supply
+    in /sys (a desktop) or with one that cannot be read: not on battery."""
+    mains = []
+    for supply in sorted(power.glob("*")) if power.is_dir() else []:
+        try:
+            if (supply / "type").read_text().strip() == "Mains":
+                mains.append((supply / "online").read_text().strip() == "1")
+        except OSError:
+            return False
+    return bool(mains) and not any(mains)
+
+
+def run(config: dict, dry_run: bool = False, uptime=uptime_min, checks=problems, sender=send,
+        battery=on_battery) -> int:
     found = checks(config)
     started = uptime()
     if found and started is not None and started < config["boot_grace_min"]:
@@ -230,6 +247,10 @@ def run(config: dict, dry_run: bool = False, uptime=uptime_min, checks=problems,
     if dry_run:
         return 0
     if report(config, found, sender):
+        if not found and battery():
+            # Sleep or a flat battery is not a failure: no alarm for silence until the next ping
+            print("Na baterii: alarm o ciszy wstrzymany do następnego sygnału."
+                  if pause(config, sender) else "Na baterii: nie udało się wstrzymać alarmu (api_key?).")
         return 0
     print("Nie udało się wysłać stanu do healthchecks.io.", file=sys.stderr)
     return 1

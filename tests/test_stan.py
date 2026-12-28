@@ -95,7 +95,7 @@ class StanTest(unittest.TestCase):
         self.assertEqual(stan.problems(self.config(), disk=lambda gb: None), [])
 
     def test_ping_when_all_is_well(self):
-        self.assertEqual(stan.run(self.config(), uptime=lambda: 60, checks=lambda c: []), 0)
+        self.assertEqual(stan.run(self.config(), uptime=lambda: 60, checks=lambda c: [], battery=lambda: False), 0)
         self.assertEqual([(m, p) for m, p, _, _ in Fake.received], [("GET", "/hc/abc-123")])
 
     def test_fail_with_the_reasons_only(self):
@@ -121,6 +121,29 @@ class StanTest(unittest.TestCase):
         method, path, _, headers = Fake.received[0]
         self.assertEqual((method, path, headers.get("X-Api-Key")), ("POST", "/hc-api/api/v3/checks/abc-123/pause", "key"))
         self.assertFalse(stan.pause(self.config(api_key="")))
+
+    def test_on_battery_every_ping_is_followed_by_a_pause(self):
+        self.assertEqual(stan.run(self.config(), uptime=lambda: 60, checks=lambda c: [], battery=lambda: True), 0)
+        self.assertEqual([(m, p) for m, p, _, _ in Fake.received],
+                         [("GET", "/hc/abc-123"), ("POST", "/hc-api/api/v3/checks/abc-123/pause")])
+
+    def test_on_battery_a_failure_is_still_an_alarm(self):
+        stan.run(self.config(), uptime=lambda: 60, checks=lambda c: ["kompan: timeout"], battery=lambda: True)
+        self.assertEqual([(m, p) for m, p, _, _ in Fake.received], [("POST", "/hc/abc-123/fail")])
+
+    def test_on_battery_from_the_power_supplies(self):
+        with tempfile.TemporaryDirectory() as d:
+            power = Path(d)
+            self.assertFalse(stan.on_battery(power))  # a desktop: no supplies
+            (power / "AC").mkdir()
+            (power / "AC" / "type").write_text("Mains\n")
+            (power / "AC" / "online").write_text("1\n")
+            (power / "BAT0").mkdir()
+            (power / "BAT0" / "type").write_text("Battery\n")
+            self.assertFalse(stan.on_battery(power))
+            (power / "AC" / "online").write_text("0\n")
+            self.assertTrue(stan.on_battery(power))
+            self.assertFalse(stan.on_battery(power / "nie-ma"))
 
     def test_no_answer_from_healthchecks(self):
         config = self.config(ping_url="http://127.0.0.1:1/x")
