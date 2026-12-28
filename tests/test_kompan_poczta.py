@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kompan.poczta import (AD_TOPIC, CLOSED, FROM, MAX_PER_CHECK, NEW, PART_LINES, TO, WAITING,  # noqa: E402
                            Checker, Inbox, attachments_text, html_text, mail_lines, no_reply, parse, parts,
                            quote_history, sender_confirmed, strip_quotes, title_of)
-from kompan.rozmowa import (CZYTANIE, LETTER_LATER, NEXT as GO_ON, NOBODY, PRZEKAZ, PYTANIE, SEND,  # noqa: E402
+from kompan.rozmowa import (CZYTANIE, LETTER_LATER, NEXT as GO_ON, PRZEKAZ, PYTANIE, SEND,  # noqa: E402
                             THATS_ALL, YES, ZMIEN_TEMAT, asks_for_mail, mail_refusal)
 from kompan.skills.letters import (END, LETTER_GO_ON, NEW_LETTER, QUESTION, REQUEST,  # noqa: E402
                                    SOMEONE_ELSE, WHO_ASK, LetterSession)
@@ -1440,10 +1440,11 @@ class EverybodyTest(unittest.TestCase):
         self.assertIn("a@firma.pl", mailbox.headers[0]["Cc"])
         self.assertIn("b@firma.pl", mailbox.headers[0]["Cc"])
 
-    def test_nobody(self):
+    def test_give_up(self):
+        from kompan.skills.letters import GIVE_UP
         _, _, mailbox, session, _ = self.reply()
         choose(session, SOMEONE_ELSE)
-        choose(session, NOBODY)
+        choose(session, GIVE_UP)  # not "Nikomu" (owner 2026-12-28)
         self.assertEqual((session.status, mailbox.mails), (END, []))
 
 
