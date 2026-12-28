@@ -95,7 +95,7 @@ class StanTest(unittest.TestCase):
         self.assertEqual(stan.problems(self.config(), disk=lambda gb: None), [])
 
     def test_ping_when_all_is_well(self):
-        self.assertEqual(stan.run(self.config(), uptime=lambda: 60, checks=lambda c: []), 0)
+        self.assertEqual(stan.run(self.config(), uptime=lambda: 60, checks=lambda c: [], battery=lambda: False), 0)
         self.assertEqual([(m, p) for m, p, _, _ in Fake.received], [("GET", "/hc/abc-123")])
 
     def test_fail_with_the_reasons_only(self):
@@ -121,6 +121,62 @@ class StanTest(unittest.TestCase):
         method, path, _, headers = Fake.received[0]
         self.assertEqual((method, path, headers.get("X-Api-Key")), ("POST", "/hc-api/api/v3/checks/abc-123/pause", "key"))
         self.assertFalse(stan.pause(self.config(api_key="")))
+
+    def test_on_battery_every_ping_is_followed_by_a_pause(self):
+        self.assertEqual(stan.run(self.config(), uptime=lambda: 60, checks=lambda c: [], battery=lambda: True), 0)
+        self.assertEqual([(m, p) for m, p, _, _ in Fake.received],
+                         [("GET", "/hc/abc-123"), ("POST", "/hc-api/api/v3/checks/abc-123/pause")])
+
+    def test_on_battery_a_failure_is_still_an_alarm(self):
+        stan.run(self.config(), uptime=lambda: 60, checks=lambda c: ["kompan: timeout"], battery=lambda: True)
+        self.assertEqual([(m, p) for m, p, _, _ in Fake.received], [("POST", "/hc/abc-123/fail")])
+
+    def test_on_battery_from_the_power_supplies(self):
+        with tempfile.TemporaryDirectory() as d:
+            power = Path(d)
+            self.assertFalse(stan.on_battery(power))  # a desktop: no battery
+            for name, kind in (("AC", "Mains"), ("BAT0", "Battery"), ("ucsi", "USB")):
+                (power / name).mkdir()
+                (power / name / "type").write_text(kind + "\n")
+            (power / "BAT0" / "status").write_text("Discharging\n")
+            self.assertTrue(stan.on_battery(power))
+            (power / "BAT1").mkdir()  # a second battery resting while the first one works
+            (power / "BAT1" / "type").write_text("Battery\n")
+            (power / "BAT1" / "status").write_text("Full\n")
+            self.assertTrue(stan.on_battery(power))
+            (power / "BAT1" / "status").write_text("Charging\n")
+            self.assertFalse(stan.on_battery(power))
+            for f in ("type", "status"):
+                (power / "BAT1" / f).unlink()
+            (power / "BAT1").rmdir()
+            for status in ("Charging", "Full", "Not charging", "Unknown"):  # a charger in (AC or USB-C)
+                (power / "BAT0" / "status").write_text(status + "\n")
+                self.assertFalse(stan.on_battery(power), status)
+            (power / "BAT0" / "status").write_text("Discharging\n")
+            (power / "ucsi" / "online").write_text("1\n")  # a weak USB-C charger: still discharging
+            self.assertFalse(stan.on_battery(power))
+            (power / "ucsi" / "online").write_text("0\n")
+            (power / "AC" / "online").write_text("0\n")
+            self.assertTrue(stan.on_battery(power))
+            (power / "BAT0" / "status").unlink()
+            self.assertFalse(stan.on_battery(power))  # cannot be read
+            self.assertFalse(stan.on_battery(power / "nie-ma"))
+        with tempfile.TemporaryDirectory() as d:  # a desktop with a wireless mouse
+            mouse = Path(d) / "hidpp_battery_0"
+            mouse.mkdir()
+            (mouse / "type").write_text("Battery\n")
+            (mouse / "scope").write_text("Device\n")
+            (mouse / "status").write_text("Discharging\n")
+            self.assertFalse(stan.on_battery(Path(d)))
+            usb = Path(d) / "ucsi-source-psy-USBC000"  # a USB-C charger port marked as a device's
+            usb.mkdir()
+            for f, v in (("type", "USB"), ("scope", "Device"), ("online", "2")):
+                (usb / f).write_text(v + "\n")
+            laptop = Path(d) / "BAT0"
+            laptop.mkdir()
+            (laptop / "type").write_text("Battery\n")
+            (laptop / "status").write_text("Discharging\n")
+            self.assertFalse(stan.on_battery(Path(d)))
 
     def test_no_answer_from_healthchecks(self):
         config = self.config(ping_url="http://127.0.0.1:1/x")

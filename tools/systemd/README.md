@@ -1,6 +1,6 @@
 # Alarm: stan komputera z AP
 
-Skrypt `tools/stan.py` co 5 minut sprawdza usługi (gry 8766, kreator 8767, Kompan 8768), czy działa AP i czy jest miejsce na dysku, i mówi healthchecks.io „działa” albo „pada: kompan: timeout”. Kompan, który odpowiada, ale od 30 min nie może sprawdzić poczty albo AI nie ma środków (zły klucz), też daje alarm. Przy normalnym wyłączaniu komputera alarm jest wstrzymany (pauza), więc wyłączony komputer nie daje maila. Na zewnątrz idą tylko nazwy usług i krótki powód, nigdy odpowiedzi usług. Zgłoszenie: ablelab-plany #105.
+Skrypt `tools/stan.py` co 5 minut sprawdza usługi (gry 8766, kreator 8767, Kompan 8768), czy działa AP i czy jest miejsce na dysku, i mówi healthchecks.io „działa” albo „pada: kompan: timeout”. Kompan, który odpowiada, ale od 30 min nie może sprawdzić poczty albo AI nie ma środków (zły klucz), też daje alarm. Przy normalnym wyłączaniu komputera alarm jest wstrzymany (pauza), więc wyłączony komputer nie daje maila. **Na baterii** (laptop bez zasilacza) po każdym „działa” alarm też jest wstrzymany: laptop na baterii sam zasypia po chwili bezczynności albo się rozładowuje, a to nie awaria. Pierwszy sygnał po wybudzeniu albo po podłączeniu zasilacza wznawia alarm. Awarie usług („pada: …”) dają alarm także na baterii (od 2026-12-28). Na zewnątrz idą tylko nazwy usług i krótki powód, nigdy odpowiedzi usług. Zgłoszenie: ablelab-plany #105.
 
 ## Instalacja (raz na komputer, `<użytkownik>` - konto, w którego katalogu domowym jest `ap-gra`)
 
