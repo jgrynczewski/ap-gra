@@ -82,6 +82,7 @@ NOT_SENT_INFO = " (List nie został wysłany.)"
 PUT_AWAY_INFO = " (List odłożony na później: wróci przy następnym pisaniu listu.)"
 TAKEN_OVER_INFO = " (Ten list ta osoba pisze dalej poza rozmową, z „Napisz list”.)"
 NEW_LETTER = "Nowy list"
+ENTRY_BUTTON = "Napisz list"  # the entry screen in AP (napisz_list): starts this skill
 # "To wszystko, pokaż list" is the way out: never rejected, and only after it the letter
 SHOW_LETTER = re.compile(r"\bto (?:już )?wszystko\b|\bpoka[żz]\w* list\b", re.I)
 SENTENCES_CHARS = 600  # 2-3 sentences from the conversation (context["sentences"])
@@ -124,7 +125,7 @@ REJECTED = (" Te propozycje ta osoba już odrzuciła w tym liście, nie wracaj d
 INTERFACE = {
     "listy_do_kogo": WHO_ASK, "listy_zgadza_sie": IS_IT_RIGHT, "listy_ktos_inny": SOMEONE_ELSE,
     "listy_jaka_sprawa": WHAT_ASK, "listy_inna_sprawa": OTHER_TOPIC,
-    "listy_nowy_list": NEW_LETTER, "listy_nie_wyslany": NOT_SENT_END, "listy_odlozony": PUT_AWAY_END,
+    "listy_nowy_list": NEW_LETTER, "napisz_list": ENTRY_BUTTON, "listy_nie_wyslany": NOT_SENT_END, "listy_odlozony": PUT_AWAY_END,
     "listy_brak_osob": NO_PEOPLE, "komus_jeszcze": ANYONE_ELSE, "listy_napisz_o_tym": OFFER,
     **{f"listy_sprawa_{n}": topic for n, topic in enumerate(TOPICS, 1)},
 }
