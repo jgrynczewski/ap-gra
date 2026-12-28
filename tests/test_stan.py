@@ -168,15 +168,15 @@ class StanTest(unittest.TestCase):
             (mouse / "scope").write_text("Device\n")
             (mouse / "status").write_text("Discharging\n")
             self.assertFalse(stan.on_battery(Path(d)))
-            tablet = Path(d) / "wacom_ac"  # a tablet's own supply with a laptop on battery
-            tablet.mkdir()
-            for f, v in (("type", "Mains"), ("scope", "Device"), ("online", "1")):
-                (tablet / f).write_text(v + "\n")
+            usb = Path(d) / "ucsi-source-psy-USBC000"  # a USB-C charger port marked as a device's
+            usb.mkdir()
+            for f, v in (("type", "USB"), ("scope", "Device"), ("online", "2")):
+                (usb / f).write_text(v + "\n")
             laptop = Path(d) / "BAT0"
             laptop.mkdir()
             (laptop / "type").write_text("Battery\n")
             (laptop / "status").write_text("Discharging\n")
-            self.assertTrue(stan.on_battery(Path(d)))
+            self.assertFalse(stan.on_battery(Path(d)))
 
     def test_no_answer_from_healthchecks(self):
         config = self.config(ping_url="http://127.0.0.1:1/x")

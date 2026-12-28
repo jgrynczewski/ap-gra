@@ -230,16 +230,19 @@ def on_battery(power: Path = POWER) -> bool:
     discharging = False
     for supply in sorted(power.glob("*")) if power.is_dir() else []:
         try:
-            scope = supply / "scope"
-            if scope.exists() and scope.read_text().strip() == "Device":
-                continue  # a mouse, a keyboard, a tablet: not the laptop's power
             if (supply / "type").read_text().strip() == "Battery":
+                scope = supply / "scope"
+                if scope.exists() and scope.read_text().strip() == "Device":
+                    continue  # a mouse's or a keyboard's battery
                 status = (supply / "status").read_text().strip()
                 if status == "Charging":
                     return False  # a charger is in
                 discharging = discharging or status == "Discharging"  # a second battery may rest (Full)
-            elif (supply / "online").exists() and (supply / "online").read_text().strip() == "1":
-                return False  # a cable is in
+            elif (supply / "online").exists() and (supply / "online").read_text().strip() != "0":
+                # a cable is in (1, or 2 - USB-C programmable); every such supply counts,
+                # also one marked as a device's (USB-C ports can be): a false alarm is
+                # better than a missed one
+                return False
         except OSError:
             return False
     return discharging
