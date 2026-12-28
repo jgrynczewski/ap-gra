@@ -223,16 +223,19 @@ def pause(config: dict, sender=send) -> bool:
 
 
 def on_battery(power: Path = POWER) -> bool:
-    """A laptop with its charger unplugged. A computer without a mains supply
-    in /sys (a desktop) or with one that cannot be read: not on battery."""
-    mains = []
+    """A laptop running on its battery: a battery that discharges. Not which
+    cable is in - the charger can be on AC or on USB-C. A desktop (no battery)
+    or a state that cannot be read: not on battery."""
+    found = False
     for supply in sorted(power.glob("*")) if power.is_dir() else []:
         try:
-            if (supply / "type").read_text().strip() == "Mains":
-                mains.append((supply / "online").read_text().strip() == "1")
+            if (supply / "type").read_text().strip() == "Battery":
+                if (supply / "status").read_text().strip() != "Discharging":
+                    return False  # charging, full, not charging: a charger is in
+                found = True
         except OSError:
             return False
-    return bool(mains) and not any(mains)
+    return found
 
 
 def run(config: dict, dry_run: bool = False, uptime=uptime_min, checks=problems, sender=send,

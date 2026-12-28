@@ -134,15 +134,17 @@ class StanTest(unittest.TestCase):
     def test_on_battery_from_the_power_supplies(self):
         with tempfile.TemporaryDirectory() as d:
             power = Path(d)
-            self.assertFalse(stan.on_battery(power))  # a desktop: no supplies
-            (power / "AC").mkdir()
-            (power / "AC" / "type").write_text("Mains\n")
-            (power / "AC" / "online").write_text("1\n")
-            (power / "BAT0").mkdir()
-            (power / "BAT0" / "type").write_text("Battery\n")
-            self.assertFalse(stan.on_battery(power))
-            (power / "AC" / "online").write_text("0\n")
+            self.assertFalse(stan.on_battery(power))  # a desktop: no battery
+            for name, kind in (("AC", "Mains"), ("BAT0", "Battery"), ("ucsi", "USB")):
+                (power / name).mkdir()
+                (power / name / "type").write_text(kind + "\n")
+            (power / "BAT0" / "status").write_text("Discharging\n")
             self.assertTrue(stan.on_battery(power))
+            for status in ("Charging", "Full", "Not charging", "Unknown"):  # a charger in (AC or USB-C)
+                (power / "BAT0" / "status").write_text(status + "\n")
+                self.assertFalse(stan.on_battery(power), status)
+            (power / "BAT0" / "status").unlink()
+            self.assertFalse(stan.on_battery(power))  # cannot be read
             self.assertFalse(stan.on_battery(power / "nie-ma"))
 
     def test_no_answer_from_healthchecks(self):
