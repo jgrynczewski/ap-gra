@@ -223,19 +223,26 @@ def pause(config: dict, sender=send) -> bool:
 
 
 def on_battery(power: Path = POWER) -> bool:
-    """A laptop running on its battery: a battery that discharges. Not which
-    cable is in - the charger can be on AC or on USB-C. A desktop (no battery)
-    or a state that cannot be read: not on battery."""
-    found = False
+    """A laptop running on its own battery: it discharges and no charger is in
+    (AC or USB-C, a weak charger can still let it discharge). Batteries of a
+    mouse or a keyboard (scope Device) do not count. A desktop or a state that
+    cannot be read: not on battery."""
+    discharging = False
     for supply in sorted(power.glob("*")) if power.is_dir() else []:
         try:
-            if (supply / "type").read_text().strip() == "Battery":
+            kind = (supply / "type").read_text().strip()
+            if kind == "Battery":
+                scope = supply / "scope"
+                if scope.exists() and scope.read_text().strip() == "Device":
+                    continue
                 if (supply / "status").read_text().strip() != "Discharging":
                     return False  # charging, full, not charging: a charger is in
-                found = True
+                discharging = True
+            elif (supply / "online").exists() and (supply / "online").read_text().strip() == "1":
+                return False  # a cable is in
         except OSError:
             return False
-    return found
+    return discharging
 
 
 def run(config: dict, dry_run: bool = False, uptime=uptime_min, checks=problems, sender=send,

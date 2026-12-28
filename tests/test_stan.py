@@ -143,9 +143,22 @@ class StanTest(unittest.TestCase):
             for status in ("Charging", "Full", "Not charging", "Unknown"):  # a charger in (AC or USB-C)
                 (power / "BAT0" / "status").write_text(status + "\n")
                 self.assertFalse(stan.on_battery(power), status)
+            (power / "BAT0" / "status").write_text("Discharging\n")
+            (power / "ucsi" / "online").write_text("1\n")  # a weak USB-C charger: still discharging
+            self.assertFalse(stan.on_battery(power))
+            (power / "ucsi" / "online").write_text("0\n")
+            (power / "AC" / "online").write_text("0\n")
+            self.assertTrue(stan.on_battery(power))
             (power / "BAT0" / "status").unlink()
             self.assertFalse(stan.on_battery(power))  # cannot be read
             self.assertFalse(stan.on_battery(power / "nie-ma"))
+        with tempfile.TemporaryDirectory() as d:  # a desktop with a wireless mouse
+            mouse = Path(d) / "hidpp_battery_0"
+            mouse.mkdir()
+            (mouse / "type").write_text("Battery\n")
+            (mouse / "scope").write_text("Device\n")
+            (mouse / "status").write_text("Discharging\n")
+            self.assertFalse(stan.on_battery(Path(d)))
 
     def test_no_answer_from_healthchecks(self):
         config = self.config(ping_url="http://127.0.0.1:1/x")
