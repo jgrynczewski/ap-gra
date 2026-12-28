@@ -209,6 +209,9 @@ class LetterSession(Conversation):
         self.reply_to = None  # someone chosen from the list: a new message, not a reply
         self.setup["people"] = []
         self.setup["candidates"] = self.kompan.message_people()
+        if not self.setup["candidates"]:
+            self._finish(NO_PEOPLE)  # nobody to choose: no screen without answers
+            return
         self._stage("who")
 
     def _what(self) -> None:
@@ -467,10 +470,13 @@ class LetterSession(Conversation):
         return ""
 
     def leave(self) -> None:
-        """ZAKOŃCZ in the middle of a letter: it is put away, nothing is lost."""
+        """ZAKOŃCZ in the middle of a letter: it is put away, nothing is lost;
+        before the writing (who, what) - the letter is given up."""
         super().leave()
         with self._lock:
-            if self.status == PRZEKAZ and self.message and self.message["etap"] == "wynik":
+            if self.status == SETUP:
+                self._finish("")  # not written yet: nothing to put away, the conversation goes on
+            elif self.status == PRZEKAZ and self.message and self.message["etap"] == "wynik":
                 self._message_answer(NEXT)  # already sent: closed, as after Dalej
             elif self.status not in (SETUP, END) and self.steps:
                 self.letters.put_away(self)

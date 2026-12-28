@@ -167,6 +167,13 @@ class WholeLetterTest(unittest.TestCase):
         choose(session, SEND)
         self.assertEqual(sorted(m[0] for m in mailbox.mails), ["jurek@example.com", "mama@example.com"])
 
+    def test_zakoncz_before_writing_gives_the_letter_up(self):
+        kompan, client, mailbox = setup()
+        session = kompan.letters.start()
+        session.leave()
+        self.assertEqual(session.status, END)
+        self.assertEqual(kompan.letters.draft_id(), "")  # nothing put away
+
     def test_dont_send_ends_the_letter(self):
         kompan, client, mailbox = setup(SUMMED_UP, MORE, LETTER)
         session = to_mama(kompan)
