@@ -140,6 +140,15 @@ class StanTest(unittest.TestCase):
                 (power / name / "type").write_text(kind + "\n")
             (power / "BAT0" / "status").write_text("Discharging\n")
             self.assertTrue(stan.on_battery(power))
+            (power / "BAT1").mkdir()  # a second battery resting while the first one works
+            (power / "BAT1" / "type").write_text("Battery\n")
+            (power / "BAT1" / "status").write_text("Full\n")
+            self.assertTrue(stan.on_battery(power))
+            (power / "BAT1" / "status").write_text("Charging\n")
+            self.assertFalse(stan.on_battery(power))
+            for f in ("type", "status"):
+                (power / "BAT1" / f).unlink()
+            (power / "BAT1").rmdir()
             for status in ("Charging", "Full", "Not charging", "Unknown"):  # a charger in (AC or USB-C)
                 (power / "BAT0" / "status").write_text(status + "\n")
                 self.assertFalse(stan.on_battery(power), status)
@@ -159,6 +168,15 @@ class StanTest(unittest.TestCase):
             (mouse / "scope").write_text("Device\n")
             (mouse / "status").write_text("Discharging\n")
             self.assertFalse(stan.on_battery(Path(d)))
+            tablet = Path(d) / "wacom_ac"  # a tablet's own supply with a laptop on battery
+            tablet.mkdir()
+            for f, v in (("type", "Mains"), ("scope", "Device"), ("online", "1")):
+                (tablet / f).write_text(v + "\n")
+            laptop = Path(d) / "BAT0"
+            laptop.mkdir()
+            (laptop / "type").write_text("Battery\n")
+            (laptop / "status").write_text("Discharging\n")
+            self.assertTrue(stan.on_battery(Path(d)))
 
     def test_no_answer_from_healthchecks(self):
         config = self.config(ping_url="http://127.0.0.1:1/x")

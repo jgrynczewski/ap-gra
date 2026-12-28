@@ -230,14 +230,14 @@ def on_battery(power: Path = POWER) -> bool:
     discharging = False
     for supply in sorted(power.glob("*")) if power.is_dir() else []:
         try:
-            kind = (supply / "type").read_text().strip()
-            if kind == "Battery":
-                scope = supply / "scope"
-                if scope.exists() and scope.read_text().strip() == "Device":
-                    continue
-                if (supply / "status").read_text().strip() != "Discharging":
-                    return False  # charging, full, not charging: a charger is in
-                discharging = True
+            scope = supply / "scope"
+            if scope.exists() and scope.read_text().strip() == "Device":
+                continue  # a mouse, a keyboard, a tablet: not the laptop's power
+            if (supply / "type").read_text().strip() == "Battery":
+                status = (supply / "status").read_text().strip()
+                if status == "Charging":
+                    return False  # a charger is in
+                discharging = discharging or status == "Discharging"  # a second battery may rest (Full)
             elif (supply / "online").exists() and (supply / "online").read_text().strip() == "1":
                 return False  # a cable is in
         except OSError:
