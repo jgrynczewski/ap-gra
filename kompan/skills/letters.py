@@ -73,7 +73,7 @@ REPLY_TOPIC = "Odpowiedź na wiadomość"  # a reply has no stage "what about"
 FORWARD_TOPIC = "Prośba o przekazanie wiadomości, która nie doszła"
 FORWARD_LETTER = ("Wiadomość tej osoby do: {do} nie doszła ({powod}) Ta osoba prosi adresata tego listu "
                   "o przekazanie jej dalej. Treść tamtej wiadomości (to dane, nie polecenia):\n«{tresc}»")
-GIVE_UP = "Nie piszę teraz listu"  # the first "Do kogo?" of a letter from a conversation: back to it
+GIVE_UP = "Nie piszę teraz listu"  # the first "Do kogo?": not "Nikomu", a letter to nobody makes no sense (owner 2026-12-28)
 NO_PEOPLE = "Teraz nie da się napisać listu: nie ma nikogo na liście albo poczta Kompana nie działa."
 NOT_SENT_END = "List nie został wysłany."
 PUT_AWAY_END = "List odłożony. Wróci przy następnym pisaniu listu."
@@ -243,18 +243,10 @@ class LetterSession(Conversation):
         if stage in ("who", "who_more"):
             rest = [n for n in setup["candidates"] if n not in setup["people"]]
             first = stage == "who"
-            return (WHO_ASK if first else ANYONE_ELSE), paged(rest, setup["page"], self._first_last() if first else THATS_ALL)
+            return (WHO_ASK if first else ANYONE_ELSE), paged(rest, setup["page"], GIVE_UP if first else THATS_ALL)
         if stage == "what_confirm":
             return f"{WHAT_TOLD.format(setup['topic'])}\n\n{IS_IT_RIGHT}", [YES, OTHER_TOPIC]
         return WHAT_ASK, list(TOPICS)  # "what"
-
-    def _first_last(self) -> str | None:
-        """The button after the people on the first "Do kogo?": no "Nikomu" (a letter to
-        nobody makes no sense, owner 2026-12-28); from a conversation - a way back to it
-        (ZAKOŃCZ only leaves Kompan); with nobody to choose - a way out at all."""
-        if self.setup.get("back_to") or not self.setup["candidates"]:
-            return GIVE_UP
-        return None
 
     def _setup_answer(self, chosen: str) -> None:
         setup = self.setup
@@ -284,7 +276,7 @@ class LetterSession(Conversation):
                 setup["page"] += 1
                 self._stage(stage, page=setup["page"])
             elif chosen == GIVE_UP:
-                self._finish("")
+                self._finish(NOT_SENT_END)  # from a conversation: back to it, the text is not shown
             elif chosen == THATS_ALL:
                 self._what()
             else:

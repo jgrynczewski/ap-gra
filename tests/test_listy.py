@@ -20,7 +20,7 @@ from kompan.rozmowa import (DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, 
                             LETTER_OTHER, LIMIT, NEXT, NO, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES,
                             ZMIEN_TEMAT, Kompan)
 from kompan.rozmowa import PROMPT as CONVERSATION_PROMPT  # noqa: E402
-from kompan.skills.letters import (DESCRIPTION, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, TAKEN_OVER_INFO,  # noqa: E402
+from kompan.skills.letters import (DESCRIPTION, GIVE_UP, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, TAKEN_OVER_INFO,  # noqa: E402
                                    LetterSession)  # noqa: E402
 from kompan.skrzynka import WRITE  # noqa: E402
 from kompan.skills.letters import (DRAFT_ASK, END, GREETING_END, INVITATION, NOT_FINISHED, NOT_SHOWN_AFTER_YES, NOT_SUMMED_UP, IS_IT_RIGHT, LETTERS,  # noqa: E402
@@ -90,7 +90,7 @@ class WholeLetterTest(unittest.TestCase):
         view = session.view()
         # The stages before the AI: AP shows them like passing on (no fixed buttons, no WRÓĆ)
         self.assertEqual((view["status"], view["tekst"]), (PRZEKAZ, WHO_ASK))
-        self.assertEqual(texts(view["opcje"]), ["Mama", "Jurek", "Sąsiad"])  # no "Nikomu": a letter needs somebody
+        self.assertEqual(texts(view["opcje"]), ["Mama", "Jurek", "Sąsiad", GIVE_UP])  # not "Nikomu"
         self.assertEqual((view["stale"], view["mozna_wrocic"]), ([], False))
         view = choose(session, "Mama")
         self.assertEqual(texts(view["opcje"]), ["Jurek", "Sąsiad", THATS_ALL])  # Komuś jeszcze?
@@ -484,7 +484,6 @@ class FromConversationTest(unittest.TestCase):
         self.assertIn("„Dobrze, napiszmy ten list” to drugie „Napisz o tym list”", told(client))
 
     def test_who_from_a_conversation_has_a_way_back_not_nikomu(self):
-        from kompan.skills.letters import GIVE_UP
         kompan, client, mailbox, conversation = conversation_letter(AFTER)
         session = choose(conversation, OFFER) and conversation.active()
         view = choose(session, SOMEONE_ELSE)
