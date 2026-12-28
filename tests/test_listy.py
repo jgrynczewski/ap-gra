@@ -167,13 +167,6 @@ class WholeLetterTest(unittest.TestCase):
         choose(session, SEND)
         self.assertEqual(sorted(m[0] for m in mailbox.mails), ["jurek@example.com", "mama@example.com"])
 
-    def test_zakoncz_before_writing_gives_the_letter_up(self):
-        kompan, client, mailbox = setup()
-        session = kompan.letters.start()
-        session.leave()
-        self.assertEqual(session.status, END)
-        self.assertEqual(kompan.letters.draft_id(), "")  # nothing put away
-
     def test_dont_send_ends_the_letter(self):
         kompan, client, mailbox = setup(SUMMED_UP, MORE, LETTER)
         session = to_mama(kompan)
@@ -490,6 +483,15 @@ class FromConversationTest(unittest.TestCase):
         self.assertEqual(texts(view["opcje"]), ["Opowiedz o meczu", "Nie teraz", OFFER])
         self.assertIn("„Dobrze, napiszmy ten list” to drugie „Napisz o tym list”", told(client))
 
+    def test_who_from_a_conversation_has_a_way_back_not_nikomu(self):
+        from kompan.skills.letters import GIVE_UP
+        kompan, client, mailbox, conversation = conversation_letter(AFTER)
+        session = choose(conversation, OFFER) and conversation.active()
+        view = choose(session, SOMEONE_ELSE)
+        self.assertEqual(texts(view["opcje"])[-1], GIVE_UP)
+        choose(session, GIVE_UP)
+        self.assertIs(conversation.active(), conversation)  # back where it stopped
+
     def test_the_letter_starts_with_the_context_and_goes_back_after_sending(self):
         kompan, client, mailbox, conversation = conversation_letter(SUMMED_UP, MORE, LETTER, AFTER)
         session = choose(conversation, OFFER) and conversation.active()
@@ -734,7 +736,6 @@ class ApiTest(unittest.TestCase):
             app.state.kompan = old
 
 
-
 class PagedTest(unittest.TestCase):
     def test_pages_without_a_last_button(self):
         from kompan.rozmowa import MAX_OPTIONS, MORE_PEOPLE, paged
@@ -745,6 +746,7 @@ class PagedTest(unittest.TestCase):
         self.assertEqual(first[-1], MORE_PEOPLE)
         self.assertEqual(set(first[:-1]) | set(second[:-1]), set(names))
         self.assertEqual(paged(names, 0, THATS_ALL)[-2:], [MORE_PEOPLE, THATS_ALL])
+
 
 if __name__ == "__main__":
     unittest.main()
