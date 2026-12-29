@@ -2052,6 +2052,8 @@ class ApiTest(unittest.TestCase):
         self.assertIn("zmien_temat", health["interface"])
         self.assertIn("wyslij", health["interface"])
         self.assertEqual(health["interface"]["jeszcze_chwila"]["text"], "Jeszcze chwila...")
+        self.assertEqual([health["interface"][k]["text"] for k in ("umiejetnosci", "rozmowa", "wiersze", "gry")],
+                         ["Co robimy?", "Rozmowa", "Wiersze", "Gry"])
         self.assertEqual((health["poczta"], health["osoby"], health["wiadomosci_czekaja"]), (False, [], 0))
 
         view = self.api.post("/v1/kompan/rozmowy").json()
