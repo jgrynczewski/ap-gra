@@ -428,6 +428,11 @@ INTERFACE = {
     "kompan": "Kompan",
     "wroc_do_rozmowy": "Wróć do rozmowy",
     "nowa_rozmowa": "Nowa rozmowa",
+    # The skills screen in AP after entering Kompan (ablelab-plany #175)
+    "umiejetnosci": "Co robimy?",
+    "rozmowa": "Rozmowa",
+    "wiersze": "Wiersze",
+    "gry": "Gry",
     "blisko": BLISKO,
     "inne_propozycje": INNE_PROPOZYCJE,
     "zmien_temat": ZMIEN_TEMAT,
