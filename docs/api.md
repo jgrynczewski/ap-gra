@@ -136,6 +136,10 @@ Osobna usługa z tego samego obrazu ([`kompan.md`](kompan.md)), z własnym klucz
 | `GET /v1/kompan/wiersze` | - | zapisane wiersze od najnowszego: `{"wiersze": [{"id", "tytul", "utworzono", "zmieniono", "wersje"}]}` (`wersje`: liczba poprzednich wersji) |
 | `GET /v1/kompan/wiersze/<id>` | - | cały wiersz: `{"id", "tytul", "tekst", "utworzono", "zmieniono", "wersje", "rozmowa", "opublikowany"}`; nieznany → 404 |
 | `GET /v1/kompan/wiersze/<id>/studio` | - | wiersz gotowy do publikacji w AbleLab Studio (ablelab-plany#61): `{"source", "title", "text", "audio"}` - `text` z jedną pustą linią między zwrotkami, `audio` - lektor (tytuł, potem wiersz, głos Kompana) jako mp3 w base64, `null` bez Pipera; nagranie trzymane w `dane-kompan/nagrania/`. Niczego nie wysyła - do Wicero wysyła AP; nieznany → 404 |
+| `POST /v1/kompan/rozmowy` | `{"umiejetnosc": "biograf"}`, opcjonalnie `"fragment": "<id>"` (zmiana zapisanego); `{"umiejetnosc": "nauczyciel"}` | widok sesji, jak przy innych umiejętnościach; wyłączona (`AP_KOMPAN_BIOGRAF`, `AP_KOMPAN_NAUCZYCIEL`) albo nieznany fragment → 404 |
+| `GET /v1/kompan/biografia` | - | `{"rozdzialy": [{"tytul", "fragmenty": [{"id", "tytul", "tekst", "zdania": [{"tekst", "pytanie", "odpowiedz"}], "zmieniono"}]}]}` |
+| `POST /v1/kompan/biografia/<id>/usun` | - | przenosi fragment do `biografia/usuniete/`; zwraca to, co `GET /v1/kompan/biografia` |
+| `GET /v1/kompan/nauka` | - | `{"pojecia", "lekcje", "do_powtorki"}` - postępy z Nauczyciela |
 | `POST /v1/kompan/poczta/start` | `{"tryb": "nowe" \| "lista"}` | WIADOMOŚCI: czekające po kolei albo lista osób. Widok jak rozmowy, `status` `poczta` (same `opcje`, `stale` puste); `koniec` - powrót na ekran wejścia (`tekst` do powiedzenia albo `""`) |
 | `POST /v1/kompan/poczta/odpowiedz` | `{"opcja": n}` | Wybór w WIADOMOŚCIACH; po ODPOWIEDZ / NAPISZ DALEJ / POPROŚ KOGOŚ O PRZEKAZANIE - widok nowego listu (umiejętność Listy, ablelab-plany#145); skrzynka zamknięta → 409 |
 | `POST /v1/kompan/poczta/wroc` | - | WRÓĆ w WIADOMOŚCIACH: poziom wyżej |

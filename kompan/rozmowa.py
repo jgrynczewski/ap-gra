@@ -788,7 +788,9 @@ class Kompan:
                  letters_settings: SkillSettings | None = None, letters_ai: AI | None = None,
                  poems_settings: SkillSettings | None = None, poems_ai: AI | None = None,
                  games_settings: SkillSettings | None = None, games_ai: AI | None = None,
-                 kreator_url: str = ""):
+                 kreator_url: str = "", read_earlier_poems: bool = False,
+                 biographer_settings: SkillSettings | None = None, biographer_ai: AI | None = None,
+                 teacher_settings: SkillSettings | None = None, teacher_ai: AI | None = None):
         self.data = data
         self.ai = ai
         self.narrator = narrator  # tools.nagraj.Narrator or None (no recordings)
@@ -833,7 +835,7 @@ class Kompan:
         poems_ai = poems_ai or AI(client=getattr(ai, "_client", None), model=poems_settings.model,
                                   effort=poems_settings.effort)
         poems_ai.on_usage = self.costs.for_skill(POEMS)
-        self.poem_skill = PoemsSkill(self, poems_settings, poems_ai)
+        self.poem_skill = PoemsSkill(self, poems_settings, poems_ai, read_earlier=read_earlier_poems)
         # Gry: the same defaults as Wiersze (AP_KOMPAN_GRY_*); the game is made by the creator (kreator_url,
         # "" - no games: never offered, STWÓRZ GRĘ only says so)
         games_settings = games_settings or SkillSettings(games.DEFAULT_MODEL, conversation_settings.effort,
@@ -844,6 +846,12 @@ class Kompan:
         self.game_skill = games.GamesSkill(self, games_settings, games_ai, games.Kreator(kreator_url))
         self.skills = Skills([ConversationSkill(self, conversation_settings), self.letters, self.poem_skill,
                               self.game_skill])
+        # Biograf, Nauczyciel: only with settings given (off by default in kompan/app.py)
+        from .skills.biographer import BiographerSkill
+        from .skills.teacher import TeacherSkill
+
+        self.biographer = self._optional(BiographerSkill, biographer_settings, biographer_ai)
+        self.teacher = self._optional(TeacherSkill, teacher_settings, teacher_ai)
         self.outputs = Outputs([SendOutput(self.outbox, self.people.user), SaveOutput(self.poems)])
         self.state = State(data, self.state_sources())
         self.conversations_dir = data / "rozmowy"
@@ -851,6 +859,16 @@ class Kompan:
         self._conversations: dict[str, Conversation] = {}
         self._lock = threading.RLock()
         self._summary_lock = threading.Lock()  # one summary at a time; never held by a read of the state
+
+    def _optional(self, skill_class, settings: SkillSettings | None, ai: AI | None):
+        """A skill that can be off (settings None): then nothing knows about it."""
+        if settings is None:
+            return None
+        ai = ai or AI(client=getattr(self.ai, "_client", None), model=settings.model, effort=settings.effort)
+        ai.on_usage = self.costs.for_skill(skill_class.name)
+        skill = skill_class(self, settings, ai)
+        self.skills.add(skill)
+        return skill
 
     # --- what the AI knows ------------------------------------------------
 
@@ -925,7 +943,10 @@ class Kompan:
 
     def session(self, sid: str):
         """A conversation or a session of a skill (a letter, a poem) by its id; None - none."""
-        return self.get(sid) or self.letters.get(sid) or self.poem_skill.get(sid) or self.game_skill.get(sid)
+        found = self.get(sid) or self.letters.get(sid) or self.poem_skill.get(sid) or self.game_skill.get(sid)
+        for skill in (self.biographer, self.teacher):
+            found = found or (skill.get(sid) if skill else None)
+        return found
 
     def message_people(self) -> list[str]:
         """Who the AI may propose; nobody without the mail account."""

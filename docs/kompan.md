@@ -239,6 +239,30 @@ Umiejętność `gry` (`kompan/skills/games.py`, prompt `kompan/prompty/gry.md`):
 - **Adres kreatora:** `AP_KOMPAN_KREATOR_URL`, domyślnie `http://ap-gra-kreator:8767` (sieć kontenerów); instancja testowa domyślnie bez kreatora, żeby test nie zrobił gry na prawdziwej planszy
 - Sesje w `dane-kompan/gry/<id>/`; `<id>` to też identyfikator gry w kreatorze. Testy: `tests/test_gry.py`
 
+### Wcześniejsze wiersze w Wierszach (2026-12-29, opcja, domyślnie wyłączona)
+
+Użytkownik chce, żeby Kompan czytał jego wiersze. Wiersze celowo powstały bez tego (2026-12-27: „nie profiluj kreatywnych agentów”), dlatego to osobne ustawienie `AP_KOMPAN_WIERSZE_DAWNE=1`, a i wtedy decyduje użytkownik, przy każdym nowym wierszu. Bez ustawienia nic się nie zmienia.
+- **Przebieg:** nowy wiersz (z kafla i z rozmowy) zaczyna się ekranem programu „Czy mam najpierw przeczytać Twoje wcześniejsze wiersze?” (**Tak, przeczytaj** / **Nie, zacznijmy bez nich**), bez AI. Po „Nie” wszystko jak dotąd. Nie ma pytania, gdy nie ma żadnych wierszy i przy „Popraw z Kompanem”. WRÓĆ z pierwszego pytania AI wraca do tego ekranu
+- **Co dostaje AI:** w pierwszej wiadomości całe wiersze, razem do 12 000 znaków: najpierw własne, napisane bez Kompana (`dane-kompan/wlasne_wiersze/*.txt`, wgrywa osoba techniczna; pierwsza linia to tytuł), potem zapisane, od najnowszego. Przy każdym jest napisane, czy powstał bez Kompana, czy razem z nim: w tych wspólnych część stylu jest stylem AI, więc bez tego rozróżnienia AI uczyłoby się samo od siebie
+- **Zasady** dochodzą do promptu tylko w takiej sesji (`kompan/prompty/wiersze_dawne.md`); `wiersze.md` bez zmian
+
+### Biograf (2026-12-29, domyślnie wyłączony)
+
+Umiejętność `biograf` (`kompan/skills/biographer.py`, prompt `kompan/prompty/biograf.md`, pliki `kompan/biografia.py`): użytkownik opowiada swoją historię po kawałku. Włączenie: `AP_KOMPAN_BIOGRAF=1`.
+- **Kompan nie mówi za użytkownika, i pilnuje tego program:** przy każdym zdaniu fragmentu AI podaje odpowiedź, z której ono powstało. Zdanie, którego odpowiedzi użytkownik nie wybrał w tej sesji, wraca do poprawy. Notatki, streszczenie i zdania z rozmowy służą tylko do pytania. Program sprawdza źródło, a nie sens: czy zdanie dobrze oddaje wybór, ocenia użytkownik na ekranie zapisu
+- **Przebieg:** pytania jak w rozmowie → fragment w częściach z Dalej → „Zapisać to w rozdziale „…”?” **Zapisz** / **Popraw** / **Nie zapisuj**. Jedna sesja = jeden fragment. Niedokończona sesja z tego samego dnia jest kontynuowana
+- **Pliki:** `dane-kompan/biografia/<id>.json` (rozdział, tytuł, zdania z pytaniem i odpowiedzią, wcześniejsze wersje); usunięte w `biografia/usuniete/`. Nie ma wyjścia: niczego się stąd nie wysyła ani nie publikuje
+
+### Nauczyciel (2026-12-29, domyślnie wyłączony)
+
+Umiejętność `nauczyciel` (`kompan/skills/teacher.py`, prompt `kompan/prompty/nauczyciel.md`, postępy `kompan/nauka.py`): krótkie lekcje o czymkolwiek. Włączenie: `AP_KOMPAN_NAUCZYCIEL=1`.
+- **Pytania sprawdzające ocenia program.** AI podaje pojęcie i numer poprawnej odpowiedzi; program miesza kolejność (przy skanowaniu pierwszy przycisk jest wybierany najczęściej), dokłada „Nie wiem” i mówi AI, jak poszło. Na tym ekranie nie ma stałych przycisków. WRÓĆ cofa też wynik, bo zły przycisk przy skanowaniu to częsta pomyłka
+- **Powtórki planuje program**, bez AI: po dobrych odpowiedziach pojęcie wraca po 1, 3, 7, 16 i 35 dniach, po złej następnego dnia
+- **Koniec lekcji:** podsumowanie z **Koniec lekcji** / **Uczymy się dalej**. Postępy i podsumowania w `dane-kompan/nauka/postepy.json`
+- **Ograniczenie:** faktów nikt nie sprawdza poza samym AI
+
+Wspólne dla obu: `kompan/skills/kept.py`; model rozmowy i 1 $ dziennie w ramach wspólnego limitu (`_MODEL`, `_WYSILEK`, `_LIMIT_USD`), koszty pod własną nazwą. Wejście z rozmowy („Zapiszmy to wspomnienie”, „Naucz mnie czegoś o tym”) działa bez zmian w AP; kafle na ekranie umiejętności wymagają zmiany w AP (`health` → `umiejetnosci` mówi, co jest włączone). Testy: `tests/test_osobowosci.py`. Próba w terminalu, bez AP i Dockera, na zmyślonych danych: `python -m tools.kompan_proba poeta` (albo `biograf`, `nauczyciel`).
+
 ### Przejścia między umiejętnościami (2026-12-24, ablelab-plany#145, część D)
 
 Jedna droga pisania listów: **Rozmowa nie pisze listów sama**, robią to Listy. Stare pisanie listów w rozmowie (podsumowanie, list po kawałku, „Odłóż list” z powrotem w następnej rozmowie, `odlozony_list.json`, pole `przekaz` w zwykłej rozmowie) usunięte w tej samej aktualizacji. Wyjątek (decyzja właściciela 2026-12-24, potwierdzona przy Wierszach 2026-12-27): **Wyślij komuś przy zapisanym wierszu** zostaje w rozmowie, ze starym polem `przekaz` (tylko w tej rozmowie AI dostaje to pole w schemacie).

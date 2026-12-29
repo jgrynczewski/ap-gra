@@ -89,9 +89,12 @@ class SkillSession(Conversation):
 
     def _way_out(self) -> bool:
         """From a conversation, before the first answer to this AI: WRÓĆ goes back there."""
-        return bool(self.setup.get("back_to")) and (
-            not self.steps or (self.status == PYTANIE and len(self.steps) < 2)
-            or (self.status in (BLAD, LIMIT, MYSLI) and len(self.steps) < 2 and not self.steps[-1]["wybor"]))
+        return bool(self.setup.get("back_to")) and self._first_question()
+
+    def _first_question(self) -> bool:
+        """Nothing answered to this AI yet."""
+        return (not self.steps or (self.status == PYTANIE and len(self.steps) < 2)
+                or (self.status in (BLAD, LIMIT, MYSLI) and len(self.steps) < 2 and not self.steps[-1]["wybor"]))
 
     def back(self) -> None:
         with self._lock:

@@ -37,6 +37,10 @@ from .skills.letters import INTERFACE as LETTERS_INTERFACE, LETTERS
 from .skills.poems import DEFAULT_LIMIT_USD as POEMS_LIMIT_USD, DEFAULT_MODEL as POEMS_MODEL
 from .skills.poems import INTERFACE as POEMS_INTERFACE, POEMS
 from .skills import games
+from .skills.biographer import BIOGRAPHER, DEFAULT_LIMIT_USD as BIOGRAPHER_LIMIT_USD, INTERFACE as BIOGRAPHER_INTERFACE
+from .skills.poems import EARLIER_INTERFACE
+from .skills.teacher import DEFAULT_LIMIT_USD as TEACHER_LIMIT_USD, INTERFACE as TEACHER_INTERFACE, TEACHER
+from .biografia import fragment_text
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("AP_KOMPAN_DATA", ROOT / "dane-kompan"))
@@ -60,6 +64,22 @@ GAMES_SETTINGS = load_settings(games.GAMES, SkillSettings(model=games.DEFAULT_MO
 KREATOR_URL = os.environ.get("AP_KOMPAN_KREATOR_URL",
                              "" if os.environ.get("AP_KOMPAN_TEST") else games.DEFAULT_KREATOR_URL)
 INTERFACE.update(games.INTERFACE)
+# Off unless set to 1 (docs/kompan.md -> Biograf, Nauczyciel, Poeta czyta wiersze): the
+# conversation's model and 1 USD a day by default, inside the limit of all
+
+
+def _optional_settings(skill: str, limit_usd: float) -> SkillSettings | None:
+    if os.environ.get(f"AP_KOMPAN_{skill.upper()}", "").strip() != "1":
+        return None
+    return load_settings(skill, SkillSettings(model=MODEL, effort=EFFORT, limit_usd=limit_usd))
+
+
+BIOGRAPHER_SETTINGS = _optional_settings(BIOGRAPHER, BIOGRAPHER_LIMIT_USD)
+TEACHER_SETTINGS = _optional_settings(TEACHER, TEACHER_LIMIT_USD)
+READ_EARLIER_POEMS = os.environ.get("AP_KOMPAN_WIERSZE_DAWNE", "").strip() == "1"
+INTERFACE.update({**(BIOGRAPHER_INTERFACE if BIOGRAPHER_SETTINGS else {}),
+                  **(TEACHER_INTERFACE if TEACHER_SETTINGS else {}),
+                  **(EARLIER_INTERFACE if READ_EARLIER_POEMS else {})})
 # Looking something up on the internet: searches a day (0 - off) and the model
 # of the search (the same as the conversation unless set)
 SEARCH_LIMIT = int(os.environ.get("AP_KOMPAN_SZUKANIE_LIMIT", "10"))
@@ -133,8 +153,9 @@ logs.log_requests(app, "kompan")
 COSTS = Costs(DATA / "koszty.jsonl", LIMIT_USD, skill_limits={
     skill: settings.limit_usd for skill, settings in ((CONVERSATION, CONVERSATION_SETTINGS),
                                                       (LETTERS, LETTERS_SETTINGS), (POEMS, POEMS_SETTINGS),
-                                                      (games.GAMES, GAMES_SETTINGS))
-    if settings.limit_usd is not None})
+                                                      (games.GAMES, GAMES_SETTINGS),
+                                                      (BIOGRAPHER, BIOGRAPHER_SETTINGS), (TEACHER, TEACHER_SETTINGS))
+    if settings is not None and settings.limit_usd is not None})
 app.state.kompan = Kompan(DATA, AI(model=MODEL, effort=EFFORT), _narrator(), AUDIO_URL, LIMIT_USD, costs=COSTS,
                           conversation_settings=CONVERSATION_SETTINGS, letters_settings=LETTERS_SETTINGS,
                           letters_ai=AI(model=LETTERS_SETTINGS.model, effort=LETTERS_SETTINGS.effort),
@@ -142,7 +163,8 @@ app.state.kompan = Kompan(DATA, AI(model=MODEL, effort=EFFORT), _narrator(), AUD
                           poems_ai=AI(model=POEMS_SETTINGS.model, effort=POEMS_SETTINGS.effort),
                           games_settings=GAMES_SETTINGS,
                           games_ai=AI(model=GAMES_SETTINGS.model, effort=GAMES_SETTINGS.effort),
-                          kreator_url=KREATOR_URL,
+                          kreator_url=KREATOR_URL, read_earlier_poems=READ_EARLIER_POEMS,
+                          biographer_settings=BIOGRAPHER_SETTINGS, teacher_settings=TEACHER_SETTINGS,
                           send=GMAIL if GMAIL.configured() else None,
                           fetch=INBOX if GMAIL.configured() else None,
                           search_limit=SEARCH_LIMIT, search_ai=AI(model=SEARCH_MODEL, effort=EFFORT))
@@ -194,6 +216,7 @@ def health() -> dict:
     latest = kompan.latest()
     label = RETURN_LABEL + latest.title() if latest else ""
     return {"ok": True, "ai": configured(), "nagrania": narrator is not None, "test": TEST,
+            "umiejetnosci": [skill.name for skill in kompan.skills.all()],
             "interface": {name: {"text": text, "audio": audio_of(narrator, text, AUDIO_URL)}
                           for name, text in INTERFACE.items()},
             # What WRÓĆ DO ROZMOWY goes back to; null - the first visit
@@ -302,13 +325,49 @@ def remove_poem(pid: str) -> dict:
     return poems()
 
 
+def _fragment(fragment: dict) -> dict:
+    return {"id": fragment["id"], "tytul": fragment["tytul"], "tekst": fragment_text(fragment),
+            "zdania": fragment["zdania"], "zmieniono": fragment["zmieniono"]}
+
+
+def _biographer():
+    skill = app.state.kompan.biographer
+    if skill is None:
+        raise NotFound("Biograf jest wyłączony.")
+    return skill
+
+
+@app.get("/v1/kompan/biografia")
+def biography() -> dict:
+    """The story by chapters; every sentence with the question and the answer it comes from."""
+    return {"rozdzialy": [{"tytul": chapter, "fragmenty": [_fragment(f) for f in fragments]}
+                          for chapter, fragments in _biographer().biography.chapters().items()]}
+
+
+@app.post("/v1/kompan/biografia/{fid}/usun")
+def remove_fragment(fid: str) -> dict:
+    if not _biographer().biography.remove(fid):
+        raise NotFound(f"Nie ma fragmentu {fid!r}.")
+    return biography()
+
+
+@app.get("/v1/kompan/nauka")
+def learning() -> dict:
+    """What was learnt and what waits for a review today."""
+    skill = app.state.kompan.teacher
+    if skill is None:
+        raise NotFound("Nauczyciel jest wyłączony.")
+    return {**skill.progress.load(), "do_powtorki": skill.progress.due()}
+
+
 class Start(BaseModel):
     # The "Wiersze" board: "nowy" - NAPISZ WIERSZ, the id of a saved poem - POPRAW Z KOMPANEM
     # (both: the skill Wiersze, kompan/skills/poems.py); with cel "wyslij" - WYŚLIJ KOMUŚ (a conversation)
     wiersz: str = ""
     cel: Literal["", "wyslij"] = ""
     # A skill other than the conversation: "listy" - NAPISZ LIST (docs/kompan.md -> Listy)
-    umiejetnosc: Literal["", "rozmowa", "listy", "gry"] = ""
+    umiejetnosc: Literal["", "rozmowa", "listy", "gry", "biograf", "nauczyciel"] = ""
+    fragment: str = ""  # with "biograf": the id of a saved fragment to change
 
 
 @app.post("/v1/kompan/rozmowy")
@@ -318,6 +377,15 @@ def start(body: Start | None = None) -> dict:
         return kompan.letters.start().view()
     if body is not None and body.umiejetnosc == games.GAMES:
         return kompan.game_skill.start().view()  # STWÓRZ GRĘ on the games board
+    if body is not None and body.umiejetnosc == BIOGRAPHER:
+        session = _biographer().fix(body.fragment) if body.fragment else _biographer().start()
+        if session is None:
+            raise NotFound(f"Nie ma fragmentu {body.fragment!r}.")
+        return session.view()
+    if body is not None and body.umiejetnosc == TEACHER:
+        if kompan.teacher is None:
+            raise NotFound("Nauczyciel jest wyłączony.")
+        return kompan.teacher.start().view()
     if body is None or not body.wiersz:
         return kompan.new().view()
     if body.wiersz == "nowy":
