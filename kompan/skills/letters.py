@@ -23,6 +23,7 @@ from kreator.ai import AI
 from kreator.wspolne import new_id
 
 from ..poczta import CLOSED
+from ..skrzynka import LETTER_BUTTON
 from ..rozmowa import (ANYONE_ELSE, EVERYBODY, LETTER_GO_ON, LETTER_LATER, LETTER_OTHER, MAX_OPTIONS, MIN_OPTIONS,
                        MORE_PEOPLE, NEXT, NO_SKILL, SUMMARY_ANSWERS,
                        NO, ONLY, PRZEKAZ, PYTANIE, SCHEMA, THATS_ALL, WHO_REPLY, WRITE_LETTER, YES, BLAD,
@@ -83,7 +84,7 @@ NOT_SENT_INFO = " (List nie został wysłany.)"
 PUT_AWAY_INFO = " (List odłożony na później: wróci przy następnym pisaniu listu.)"
 TAKEN_OVER_INFO = " (Ten list ta osoba pisze dalej poza rozmową, z „Napisz list”.)"
 NEW_LETTER = "Nowy list"
-ENTRY_BUTTON = "Napisz list"  # the entry screen in AP (napisz_list): starts this skill
+ENTRY_BUTTON = LETTER_BUTTON  # the entry screen in AP (napisz_list) and WIADOMOŚCI: starts this skill
 # "To wszystko, pokaż list" is the way out: never rejected, and only after it the letter
 SHOW_LETTER = re.compile(r"\bto (?:już )?wszystko\b|\bpoka[żz]\w* list\b", re.I)
 SENTENCES_CHARS = 600  # 2-3 sentences from the conversation (context["sentences"])
@@ -137,7 +138,8 @@ class LetterSession(Conversation):
     {"stage": "draft" | "who" | "who_more" | "who_confirm" | "what" | "what_confirm" | "",
      "people": [names], "candidates": [names], "page", "topic", "sentences", "draft": id,
      "next": id (the session shown instead, after "Piszemy dalej"), "end": text, "resume": status,
-     "back_to": the id of the conversation it came from and goes back to, "forward": the id of a bounce}"""
+     "back_to": the id of the conversation it came from and goes back to, "forward": the id of a bounce,
+     "to_mail": started in WIADOMOŚCI - goes back there at the end (mail_end)}"""
     skill = LETTERS
     folds = False  # a letter is short; it is not part of the summary of conversations
 
@@ -158,14 +160,15 @@ class LetterSession(Conversation):
 
     # --- the stages before the AI (no AI) ---------------------------------
 
-    def begin(self, context: dict | None = None, draft: str = "") -> None:
+    def begin(self, context: dict | None = None, draft: str = "", to_mail: bool = False) -> None:
         """context (another skill, e.g. a reply from the mail): "people" - names,
         "topic" - one of TOPICS, "sentences" - a few sentences from the
         conversation, "message" - the id of the message this letter answers or
         goes on from, "forward" - the id of a bounce (who to ask to pass it on
         is chosen), "back_to" - the conversation to go back to at the end.
         What is given is shown to confirm with one button.
-        draft - the id of a letter put away: asked about first."""
+        draft - the id of a letter put away: asked about first.
+        to_mail - started in WIADOMOŚCI: the mailbox is shown at the end."""
         context = context or {}
         correspondence = self.kompan.correspondence
         with self._lock:
@@ -187,6 +190,8 @@ class LetterSession(Conversation):
                           "sentences": str(context.get("sentences", ""))[:SENTENCES_CHARS].strip(),
                           "candidates": [], "page": 0, "message": message["id"] if message else "",
                           "forward": bounce["id"] if bounce else "", "back_to": str(context.get("back_to", ""))}
+            if to_mail:
+                self.setup["to_mail"] = True
             if draft:
                 self._stage("draft", draft=draft)
             elif not reachable:
@@ -257,8 +262,9 @@ class LetterSession(Conversation):
                 draft = self.letters.get(setup["draft"])
                 if draft is not None:
                     setup["next"] = draft.id
+                    to_mail = bool(setup.pop("to_mail", False))  # the letter put away ends where this one would
                     self._finish("")
-                    draft.resume()
+                    draft.resume(to_mail)
                     return
             setup.pop("draft", None)
             self._who()
@@ -338,11 +344,15 @@ class LetterSession(Conversation):
         """The conversation this letter goes back to when it ends; "" - none (any more)."""
         return self.setup.get("back_to", "") if self.status != END else ""
 
-    def resume(self) -> None:
+    def resume(self, to_mail: bool = False) -> None:
         """"Piszemy dalej" at a letter put away: from where it stopped. Started
-        from NAPISZ LIST now, it ends there, not in the conversation it came from."""
+        from NAPISZ LIST now, it ends there, not in the conversation it came from
+        (to_mail - NAPISZ LIST in WIADOMOŚCI: back there)."""
         with self._lock:
             self.letters.clear_draft()
+            self.setup.pop("to_mail", None)
+            if to_mail:
+                self.setup["to_mail"] = True
             came_from = self.setup.pop("back_to", "")
             conversation = self.kompan.get(came_from) if came_from else None
             if conversation is not None:
@@ -353,7 +363,7 @@ class LetterSession(Conversation):
             self._shown()
             self._save()
         if self.status in (BLAD, LIMIT, MYSLI):
-            self.come_back()
+            super().come_back()  # the draft is cleared already; WIADOMOŚCI stays where it ends
 
     # --- what differs from a conversation -----------------------------------
 
@@ -479,11 +489,24 @@ class LetterSession(Conversation):
                 self.letters.put_away(self)
 
     def come_back(self) -> None:
-        """WRÓĆ DO ROZMOWY into a letter put away (ZAKOŃCZ in it): not waiting any more."""
+        """WRÓĆ DO ROZMOWY into a letter put away (ZAKOŃCZ in it): not waiting any
+        more; gone on from the entry screen, it ends there, not in WIADOMOŚCI."""
         with self._lock:
             if self.letters.draft_id() == self.id:
                 self.letters.clear_draft()
+            if self.setup.pop("to_mail", None):
+                self._save()
         super().come_back()
+
+    def mail_end(self) -> str | None:
+        """A letter started in WIADOMOŚCI has ended: its last text ("" - none),
+        once - the mailbox is shown from now on. None - not such a letter."""
+        with self._lock:
+            if self.status != END or not self.setup.get("to_mail") or self.setup.get("next"):
+                return None
+            self.setup.pop("to_mail")
+            self._save()
+            return self.setup.get("end", "")
 
     def can_go_back(self) -> bool:
         if self.status in (SETUP, END):
@@ -555,13 +578,14 @@ class LettersSkill:
                 found = self._sessions[sid] = LetterSession(self.directory / sid, self.kompan, self)
             return found
 
-    def start(self, context: dict | None = None) -> LetterSession:
-        """NAPISZ LIST (context None) or a letter from another skill (LetterSession.begin)."""
+    def start(self, context: dict | None = None, to_mail: bool = False) -> LetterSession:
+        """NAPISZ LIST (context None) or a letter from another skill (LetterSession.begin);
+        to_mail - started in WIADOMOŚCI, goes back there at the end."""
         with self.kompan._lock:
             session = LetterSession(self.directory / new_id(), self.kompan, self)
             self._sessions[session.id] = session
             draft = self.draft_id() if not context and self.get(self.draft_id()) else ""
-            session.begin(context, draft=draft)
+            session.begin(context, draft=draft, to_mail=to_mail)
             return session
 
     def available(self) -> bool:
