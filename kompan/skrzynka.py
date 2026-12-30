@@ -51,7 +51,10 @@ FORWARD = "Poproś kogoś o przekazanie"
 BOUNCE_TEXT = " Ta wiadomość: „{1}”"
 NOT_DELIVERED = " Nie doszła: {}"
 READ = "Przeczytaj"
-MAX_OPTIONS = 4
+# Lists of people and topics (not generated anew each time): as many as AP shows
+# on one screen (Assistive-Prototypes modules/kompan.py MAX_OPTIONS), with the
+# fixed buttons. The 4-option limit is for AI answers, not for such lists.
+LIST_OPTIONS = 7
 # Recordings in a mail (zalaczniki.py): one screen each, then the usual end of the message
 NEXT_RECORDING, LISTEN_AGAIN = "Następne nagranie", "Posłuchaj jeszcze raz"
 RECORDINGS_END = "To wszystkie nagrania od: {}."
@@ -254,7 +257,7 @@ def page_of(items: list[str], page: int, last: list[str], more: str, first: list
     """Options with paging: everything if it fits, else as many as fit + "more";
     first - before them on every page."""
     first = first or []
-    room = MAX_OPTIONS - len(last) - len(first)
+    room = LIST_OPTIONS - len(last) - len(first)
     if len(items) <= room:
         return first + items + last
     per = room - 1

@@ -851,9 +851,14 @@ class FromMailboxTest(unittest.TestCase):
     def test_paging_counts_napisz_list(self):
         self.assertEqual(page_of(["A", "B"], 0, [ENOUGH], MORE_PEOPLE, [LETTER_BUTTON]),
                          [LETTER_BUTTON, "A", "B", ENOUGH])
-        pages = [page_of(["A", "B", "C"], page, [ENOUGH], MORE_PEOPLE, [LETTER_BUTTON]) for page in range(4)]
-        self.assertEqual(pages, [[LETTER_BUTTON, name, MORE_PEOPLE, ENOUGH] for name in ("A", "B", "C", "A")])
-
+        # 7 on a screen: Napisz list + 5 people + Wystarczy; more - 4 people + Inne osoby
+        names = ["A", "B", "C", "D", "E", "F"]
+        pages = [page_of(names, page, [ENOUGH], MORE_PEOPLE, [LETTER_BUTTON]) for page in range(3)]
+        self.assertEqual(pages, [[LETTER_BUTTON, "A", "B", "C", "D", MORE_PEOPLE, ENOUGH],
+                                 [LETTER_BUTTON, "E", "F", MORE_PEOPLE, ENOUGH],
+                                 [LETTER_BUTTON, "A", "B", "C", "D", MORE_PEOPLE, ENOUGH]])
+        self.assertEqual(page_of(names[:5], 0, [ENOUGH], MORE_PEOPLE, [LETTER_BUTTON]),
+                         [LETTER_BUTTON, *names[:5], ENOUGH])
 
 if __name__ == "__main__":
     unittest.main()
