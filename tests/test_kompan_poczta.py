@@ -1857,6 +1857,8 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(health["poczta_nowe"], [])
         # Put off for later: reminded at every entry, Później changes nothing
         self.assertEqual(health["poczta_ogloszenie"]["text"], "Czeka na Ciebie wiadomość od: Mama. Przeczytać?")
+        # Not new any more: the button has no unread count (the announcement above reminds)
+        self.assertEqual(health["poczta_przycisk"]["text"], "Wiadomości")
         self.api.post("/v1/kompan/poczta/pozniej")
         self.assertEqual(self.api.get("/v1/kompan/health").json()["poczta_czeka"], 1)
         view = self.api.post("/v1/kompan/poczta/start", json={"tryb": "nowe"}).json()

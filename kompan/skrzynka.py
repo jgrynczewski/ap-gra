@@ -95,18 +95,18 @@ def entry_news(correspondence: Correspondence, new: list[dict]) -> str:
     return " ".join(said)
 
 
-def mail_button(waiting: int) -> str:
+def mail_button(unread: int) -> str:
     """The Wiadomości button: "Wiadomości (2 nieprzeczytane wiadomości)", with
-    the Polish plural; without waiting messages just "Wiadomości" (#185)."""
-    if not waiting:
+    the Polish plural; without unread (never opened) messages just "Wiadomości" (#185)."""
+    if not unread:
         return MAIL_BUTTON
-    if waiting == 1:
+    if unread == 1:
         words = "nieprzeczytana wiadomość"
-    elif waiting % 10 in (2, 3, 4) and waiting % 100 not in (12, 13, 14):
+    elif unread % 10 in (2, 3, 4) and unread % 100 not in (12, 13, 14):
         words = "nieprzeczytane wiadomości"
     else:
         words = "nieprzeczytanych wiadomości"
-    return f"{MAIL_BUTTON} ({waiting} {words})"
+    return f"{MAIL_BUTTON} ({unread} {words})"
 
 
 def postponed_news(names: list[str], count: int) -> str:
