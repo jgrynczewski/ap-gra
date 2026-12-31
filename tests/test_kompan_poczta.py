@@ -1398,7 +1398,7 @@ class EverybodyTest(unittest.TestCase):
         self.assertIn("(Wiadomość dostali też: Jurek, Piotr Nowak.)", opening(client))
         choose(session, YES)
         view = choose(session, SHOW)
-        self.assertTrue(view["tekst"].startswith("Do: Mama, Jurek, Piotr Nowak.\n\nCześć wszystkim,"), view["tekst"])
+        self.assertTrue(view["tekst"].startswith("Do 3 osób: Mama, Jurek, Piotr Nowak.\n\nCześć wszystkim,"), view["tekst"])
         choose(session, SEND)
         self.assertEqual(len(mailbox.mails), 1)  # one mail, one thread for all
         self.assertEqual(mailbox.mails[0][:2], ("mama@example.com", "Re: Obiad"))

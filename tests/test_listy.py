@@ -20,6 +20,7 @@ from kompan.rozmowa import (DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, 
                             LETTER_OTHER, LIMIT, NEXT, NO, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES,
                             ZMIEN_TEMAT, Kompan)
 from kompan.rozmowa import PROMPT as CONVERSATION_PROMPT  # noqa: E402
+from kompan.rozmowa import for_line, to_people  # noqa: E402
 from kompan.skills.letters import (DESCRIPTION, GIVE_UP, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, TAKEN_OVER_INFO,  # noqa: E402
                                    LetterSession)  # noqa: E402
 from kompan.skrzynka import WRITE  # noqa: E402
@@ -298,6 +299,30 @@ class ContextTest(unittest.TestCase):
         self.assertIn("Do: Jurek.\nSprawa: Pytanie.", opening)
         self.assertIn("«Rozmawialiśmy o meczu w sobotę.»", opening)
 
+    def test_more_than_two_people_are_counted(self):
+        # ablelab-plany #181: "Do 3 osób: ..." on the screen; the AI hears the names as before
+        kompan, client, _ = setup(DETAILS)
+        session = kompan.letters.start({"people": ["Mama", "Jurek", "Sąsiad"], "topic": QUESTION})
+        self.assertEqual(session.view()["tekst"], f"Do 3 osób: Mama, Jurek, Sąsiad.\n\n{IS_IT_RIGHT}")
+        choose(session, YES)
+        choose(session, YES)
+        self.assertIn("Do: Mama, Jurek, Sąsiad.\nSprawa: Pytanie.", told(client))
+
+
+class RecipientsLineTest(unittest.TestCase):
+    """ablelab-plany #181: from 3 people on, the line before sending says how many."""
+
+    def test_one_two_three_and_ten_people(self):
+        ten = ["Jurek", "Tata", "Mama"] + [f"Osoba {n}" for n in range(4, 11)]
+        self.assertEqual(for_line(["Mama"]), "Do: Mama.")
+        self.assertEqual(for_line(["Mama", "Jurek"]), "Do: Mama, Jurek.")
+        self.assertEqual(for_line(["Mama", "Jurek", "Tata"]), "Do 3 osób: Mama, Jurek, Tata.")
+        self.assertTrue(for_line(ten).startswith("Do 10 osób: Jurek, Tata, Mama, Osoba 4,"))
+        self.assertEqual(DRAFT_ASK.format(to=to_people(["Mama", "Jurek"]), title="T"),
+                         "Czeka odłożony list do: Mama, Jurek, „T”. Piszemy go dalej?")
+        self.assertEqual(DRAFT_ASK.format(to=to_people(ten[:4]), title="T"),
+                         "Czeka odłożony list do 4 osób: Jurek, Tata, Mama, Osoba 4, „T”. Piszemy go dalej?")
+
     def test_someone_else_and_another_topic(self):
         kompan, client, _ = setup(DETAILS)
         session = kompan.letters.start({"people": ["Jurek"], "topic": QUESTION})
@@ -378,7 +403,7 @@ class PutAwayTest(unittest.TestCase):
         self.assertEqual((view["status"], view["tekst"]), (END, PUT_AWAY_END))
         again = kompan.letters.start()
         view = again.view()
-        self.assertEqual(view["tekst"], DRAFT_ASK.format(names="Mama", title="Zaproszenie dla Mamy"))
+        self.assertEqual(view["tekst"], DRAFT_ASK.format(to="do: Mama", title="Zaproszenie dla Mamy"))
         self.assertEqual(texts(view["opcje"]), [LETTER_GO_ON, NEW_LETTER])
         view = choose(again, LETTER_GO_ON)
         # The same letter, the same question, no AI
