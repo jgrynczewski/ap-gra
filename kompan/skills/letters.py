@@ -264,7 +264,7 @@ class LetterSession(Conversation):
                     [LETTER_GO_ON, NEW_LETTER])
         if stage == "go_on":
             message = self.kompan.correspondence.get(setup["go_on"]) or {}
-            return GO_ON_ASK.format(writer(message) if message else names), [YES, LATER]
+            return GO_ON_ASK.format(writer(message) if message else ", ".join(setup["people"])), [YES, LATER]
         if stage == "who_confirm":
             everybody = self._reply_people()
             if self.reply_to and len(everybody) > 1:

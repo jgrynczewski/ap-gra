@@ -900,6 +900,18 @@ class FromConversationTest(unittest.TestCase):
         self.assertNotIn("dalej czeka", told(client))
         self.assertEqual(len(mailbox.mails), 1)
 
+    def test_go_on_question_without_the_message_names_the_people(self):
+        # review of the merge with #71: the message gone from the mail - the question still shown
+        first = partial_letter("Przyjdę w niedzielę.", ["Co ugotować?"])
+        kompan, client, mailbox = setup(SUMMED_UP, MORE, first)
+        session = kompan.reply(kompan.correspondence.receive(mail(body="Przyjdziesz? Co ugotować?")))
+        choose(session, YES)
+        write_and_send(session)
+        choose(session, NEXT)
+        from unittest import mock
+        with mock.patch.object(kompan.correspondence, "get", return_value=None):
+            self.assertEqual(session.view()["tekst"], GO_ON_ASK.format("Mama"))
+
     def test_go_on_question_survives_a_restart_and_zakoncz_closes_it(self):
         first = partial_letter("Przyjdę w niedzielę.", ["Co ugotować?"])
         kompan, client, _ = setup(said("Co robimy?", "Przeczytajmy wiadomość od Mamy", "Nic"),
