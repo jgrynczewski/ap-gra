@@ -210,8 +210,7 @@ class LetterSession(Conversation):
                           "forward": bounce["id"] if bounce else "", "back_to": str(context.get("back_to", "")),
                           "go_on": message["id"] if message and context.get("go_on") else "",
                           "told": str(context.get("told", "")),
-                          "note": str(context.get("note", "")),  # the note an earlier letter left there
-                          "from": str(context.get("from", ""))}  # the letter this one goes on from
+                          "note": str(context.get("note", ""))}  # the note an earlier letter left there
             if to_mail:
                 self.setup["to_mail"] = True
             if draft:
@@ -293,7 +292,7 @@ class LetterSession(Conversation):
                     setup["next"] = draft.id
                     to_mail = bool(setup.pop("to_mail", False))  # the letter put away ends where this one would
                     self._finish("")
-                    draft.resume(to_mail, self.id)
+                    draft.resume(to_mail)
                     return
             setup.pop("draft", None)
             self._who()
@@ -418,7 +417,7 @@ class LetterSession(Conversation):
             news = without_questions_left(self.info) + note
             conversation.skill_info(lambda info: (info.replace(earlier, "") if earlier else info) + news)
         following = self.letters.start({"message": setup["go_on"], "people": setup["people"], "go_on": True,
-                                        "back_to": setup.get("back_to", ""), "note": note, "from": self.id},
+                                        "back_to": setup.get("back_to", ""), "note": note},
                                        to_mail=bool(setup.get("to_mail")))  # from WIADOMOŚCI: the last one goes back there
         setup.update(next=following.id, end="")
         self.status = END
@@ -431,13 +430,12 @@ class LetterSession(Conversation):
         """The conversation this letter goes back to when it ends; "" - none (any more)."""
         return self.setup.get("back_to", "") if self.status != END else ""
 
-    def resume(self, to_mail: bool = False, came_from: str = "") -> None:
+    def resume(self, to_mail: bool = False) -> None:
         """"Piszemy dalej" at a letter put away: from where it stopped. Started
         from NAPISZ LIST now, it ends there, not in the conversation it came from
-        (to_mail - NAPISZ LIST in WIADOMOŚCI: back there; came_from - the letter it goes on from)."""
+        (to_mail - NAPISZ LIST in WIADOMOŚCI: back there)."""
         with self._lock:
             self.letters.clear_draft()
-            self.setup["from"] = came_from
             self.setup.pop("to_mail", None)
             if to_mail:
                 self.setup["to_mail"] = True
@@ -638,20 +636,15 @@ class LetterSession(Conversation):
 
     def active(self):
         """A letter that went on in another (a reply in parts, the letter put away): AP's
-        requests by its id go to that one - also a choice, WRÓĆ DO ROZMOWY and the end in
-        WIADOMOŚCI. Only while that one goes on from this letter (a letter put away may be
-        taken up again from another)."""
+        requests by its id go to that one, as its screen does (view) - also a choice,
+        WRÓĆ DO ROZMOWY and the end in WIADOMOŚCI. One simple rule (owner's flow 2026-12-31)."""
         following = self._following()
         return following.active() if following is not None else super().active()
 
     def _following(self) -> "LetterSession | None":
-        """The letter this one went on in, while it goes on from this one (letters saved
-        before 2026-12-31 have no "from": as before)."""
+        """The letter this one went on in ("next"), if any."""
         nid = self.setup.get("next", "")
-        following = self.letters.get(nid) if nid else None
-        if following is not None and following.setup.get("from", self.id) == self.id:
-            return following
-        return None
+        return self.letters.get(nid) if nid else None
 
     def view(self) -> dict:
         following = self._following()  # the same letter AP's requests go to (active)
