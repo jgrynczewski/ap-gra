@@ -672,7 +672,7 @@ class FromConversationTest(unittest.TestCase):
         self.assertEqual(len(mailbox.mails), 2)
         self.assertEqual(len({subject for _, subject, _ in mailbox.mails}), 1)  # one topic
         last_told = told(client)
-        self.assertIn("zostały pytania bez odpowiedzi: Co ugotować?; Kogo zaprosić?", last_told)
+        self.assertNotIn("dalej czeka", last_told)  # all answered: the message is closed
         self.assertEqual(last_told.count("(Wiadomość wysłana do: Mama.)"), 2)  # both letters
         self.assertEqual(kompan.correspondence.postponed(), [])
 
@@ -711,6 +711,30 @@ class FromConversationTest(unittest.TestCase):
             session = conversation.active()
         self.assertEqual((asked, len(mailbox.mails)), (3, 4))
         self.assertEqual(kompan.correspondence.postponed(), [])  # nothing waits any more
+        self.assertNotIn("dalej czeka", told(client))  # no stale "it still waits" from the letters before
+
+    def test_later_at_the_second_go_on_tells_only_the_questions_left_now(self):
+        first = partial_letter("Przyjdę w niedzielę.", ["Co ugotować?", "Kogo zaprosić?"])
+        second = partial_letter("Zrób zupę.", ["Kogo zaprosić?"])
+        kompan, client, _ = setup(said("Co robimy?", "Przeczytajmy wiadomość od Mamy", "Nic"),
+                                  SUMMED_UP, MORE, first, SUMMED_UP, MORE, second, AFTER)
+        kompan.correspondence.receive(mail(body="Przyjdziesz? Co ugotować? Kogo zaprosić?"))
+        conversation = kompan.new()
+        choose(conversation, "Przeczytajmy wiadomość od Mamy")
+        choose(conversation, "Odpowiedz")
+        session = conversation.active()
+        choose(session, YES)
+        write_and_send(session)
+        choose(session, NEXT)
+        choose(session, YES)
+        following = conversation.active()
+        write_and_send(following)
+        choose(following, NEXT)
+        view = choose(following, LATER)
+        self.assertEqual(view["id"], conversation.id)
+        last_told = told(client)
+        self.assertEqual(last_told.count("dalej czeka"), 1)  # only what the last letter left
+        self.assertIn("zostały pytania bez odpowiedzi: Kogo zaprosić?.", last_told)
 
     def test_go_on_question_survives_a_restart_and_zakoncz_closes_it(self):
         first = partial_letter("Przyjdę w niedzielę.", ["Co ugotować?"])

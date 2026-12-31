@@ -24,7 +24,7 @@ from kreator.wspolne import new_id
 
 from ..poczta import CLOSED, writer
 from ..rozmowa import (ANYONE_ELSE, EVERYBODY, LETTER_GO_ON, LETTER_LATER, LETTER_OTHER, MAX_OPTIONS, MIN_OPTIONS,
-                       MORE_PEOPLE, NEXT, NO_SKILL, PARTLY_ANSWERED, SUMMARY_ANSWERS,
+                       MORE_PEOPLE, NEXT, NO_SKILL, PARTLY_ANSWERED, QUESTIONS_LEFT, SUMMARY_ANSWERS,
                        NO, ONLY, PRZEKAZ, PYTANIE, SCHEMA, THATS_ALL, WHO_REPLY, WRITE_LETTER, YES, BLAD,
                        LIMIT, MYSLI,
                        Conversation, ConversationError, _write_json, paged, problems, stamp)
@@ -85,6 +85,8 @@ GO_ON_ASK = "Odpowiadamy dalej na pytania od: {}?"
 NOT_SENT_INFO = " (List nie został wysłany.)"
 PUT_AWAY_INFO = " (List odłożony na później: wróci przy następnym pisaniu listu.)"
 TAKEN_OVER_INFO = " (Ten list ta osoba pisze dalej poza rozmową, z „Napisz list”.)"
+# What a letter told about the questions left; the next letter in the reply says it anew
+QUESTIONS_LEFT_TOLD = re.compile(".*?".join(re.escape(part) for part in QUESTIONS_LEFT.split("{}")), re.S)
 NEW_LETTER = "Nowy list"
 ENTRY_BUTTON = "Napisz list"  # the entry screen in AP (napisz_list): starts this skill
 # "To wszystko, pokaż list" is the way out: never rejected, and only after it the letter
@@ -134,6 +136,12 @@ INTERFACE = {
     **{f"listy_sprawa_{n}": topic for n, topic in enumerate(TOPICS, 1)},
 }
 
+
+
+def without_questions_left(info: str) -> str:
+    """info without "... zostały pytania bez odpowiedzi ... dalej czeka": only the last letter
+    of a reply knows whether the message still waits (ablelab-plany #161)."""
+    return QUESTIONS_LEFT_TOLD.sub("", info)
 
 class LetterSession(Conversation):
     """One letter. self.setup - the stages before the AI and what was chosen:
@@ -372,7 +380,8 @@ class LetterSession(Conversation):
         one would have."""
         setup = self.setup
         following = self.letters.start({"message": setup["go_on"], "people": setup["people"], "go_on": True,
-                                        "back_to": setup.get("back_to", ""), "told": setup.get("told", "") + self.info})
+                                        "back_to": setup.get("back_to", ""),
+                                        "told": setup.get("told", "") + without_questions_left(self.info)})
         setup.update(next=following.id, end="")
         self.status = END
         self.log.write("listy_dalej", nastepny=following.id)
