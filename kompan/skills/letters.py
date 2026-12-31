@@ -592,9 +592,15 @@ class LetterSession(Conversation):
 
     def mail_end(self) -> str | None:
         """A letter started in WIADOMOŚCI has ended: its last text ("" - none),
-        once - the mailbox is shown from now on. None - not such a letter."""
+        once - the mailbox is shown from now on. None - not such a letter. A letter that went
+        on in another (a reply in parts, the letter put away) asks that one: it ends there."""
         with self._lock:
-            if self.status != END or not self.setup.get("to_mail") or self.setup.get("next"):
+            following = self.setup.get("next", "") if self.status == END else ""
+        if following:
+            session = self.letters.get(following)
+            return session.mail_end() if session is not None else None
+        with self._lock:
+            if self.status != END or not self.setup.get("to_mail"):
                 return None
             self.setup.pop("to_mail")
             self._save()

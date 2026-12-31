@@ -848,10 +848,11 @@ class FromConversationTest(unittest.TestCase):
         choose(session, NEXT)
         choose(session, YES)
         following = kompan.letters.get(session.setup["next"])
-        self.assertIsNone(session.mail_end())  # went on in the next letter
+        self.assertIsNone(session.mail_end())  # went on in the next letter, still going
         write_and_send(following)
         choose(following, NEXT)
-        self.assertEqual(following.mail_end(), "")
+        self.assertEqual(session.mail_end(), "")  # asked by the first letter's id (review of c39c4d5)
+        self.assertIsNone(following.mail_end())  # once
 
     def test_yes_after_the_message_was_closed_starts_no_letter(self):
         # review of ap-gra#69: closed meanwhile (Nie odpowiadam) - Tak goes back, no letter
