@@ -2337,15 +2337,12 @@ class Conversation:
     def returns_to(self) -> str:
         return ""  # a conversation goes back nowhere
 
-    def skill_moved(self, old: str, new: str, info: str = "") -> None:
+    def skill_moved(self, old: str, new: str) -> None:
         """The skill's session goes on in another one (Listy: the rest of the questions
-        in a next letter): that one is what AP talks to and what comes back here.
-        info - what the first one did (e.g. the letter went): the AI hears it with the
-        next choice here, however the next one ends."""
+        in a next letter): that one is what AP talks to and what comes back here."""
         with self._lock:
             if self.skill_session and self.skill_session.get("id") == old:
                 self.skill_session["id"] = new
-                self.info += info
                 self._save()
 
     def skill_info(self, change: Callable[[str], str]) -> None:

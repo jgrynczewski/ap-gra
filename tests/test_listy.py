@@ -20,6 +20,7 @@ from kompan.rozmowa import (DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, 
                             LETTER_OTHER, LIMIT, NEXT, NO, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES,
                             ZMIEN_TEMAT, Kompan)
 from kompan.rozmowa import PROMPT as CONVERSATION_PROMPT  # noqa: E402
+from kompan.rozmowa import QUESTIONS_LEFT  # noqa: E402
 from kompan.skills.letters import (DESCRIPTION, GIVE_UP, GO_ON_ASK, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, TAKEN_OVER_INFO,  # noqa: E402
                                    LetterSession)  # noqa: E402
 from kompan.poczta import CLOSED  # noqa: E402
@@ -777,6 +778,63 @@ class FromConversationTest(unittest.TestCase):
         self.assertEqual(conversation.info.count("(Wiadomość wysłana do: Mama.)"), 1)  # told once
         self.assertEqual(conversation.info.count("dalej czeka"), 1)
         self.assertIn(TAKEN_OVER_INFO, conversation.info)
+
+    def test_nobody_to_write_to_at_go_on_still_tells_the_first_went(self):
+        # review of 0d7ff7e: the next letter ends at once (nobody reachable) - the news is not lost
+        from unittest import mock
+        from kompan.skills.letters import LetterSession
+        first = partial_letter("Przyjdę w niedzielę.", ["Co ugotować?"])
+        kompan, client, _ = setup(said("Co robimy?", "Przeczytajmy wiadomość od Mamy", "Nic"),
+                                  SUMMED_UP, MORE, first, AFTER)
+        kompan.correspondence.receive(mail(body="Przyjdziesz? Co ugotować?"))
+        conversation = kompan.new()
+        choose(conversation, "Przeczytajmy wiadomość od Mamy")
+        choose(conversation, "Odpowiedz")
+        session = conversation.active()
+        choose(session, YES)
+        write_and_send(session)
+        choose(session, NEXT)
+        with mock.patch.object(LetterSession, "_reachable", return_value=[]):
+            view = choose(session, YES)
+        self.assertEqual(view["id"], conversation.id)
+        last_told = told(client)
+        self.assertIn("(Wiadomość wysłana do: Mama.)", last_told)
+        self.assertEqual(last_told.count("dalej czeka"), 1)
+
+    def test_three_letters_put_away_and_resumed_keep_one_fresh_note(self):
+        # review of 0d7ff7e: no stale note listing a question answered by the second letter
+        first = partial_letter("Przyjdę.", ["Co ugotować?", "Kogo zaprosić?"])
+        second = partial_letter("Zupę.", ["Kogo zaprosić?"])
+        kompan, client, _ = setup(said("Co robimy?", "Przeczytajmy wiadomość od Mamy", "Nic"),
+                                  SUMMED_UP, MORE, first, SUMMED_UP, MORE, second, SUMMED_UP, AFTER)
+        kompan.correspondence.receive(mail(body="Przyjdziesz? Co ugotować? Kogo zaprosić?"))
+        conversation = kompan.new()
+        choose(conversation, "Przeczytajmy wiadomość od Mamy")
+        choose(conversation, "Odpowiedz")
+        session = conversation.active()
+        choose(session, YES)
+        for _ in range(2):
+            write_and_send(session)
+            choose(session, NEXT)
+            choose(session, YES)
+            session = conversation.active()
+        session.leave()  # ZAKOŃCZ in the third letter: put away
+        choose(kompan.letters.start(), LETTER_GO_ON)
+        self.assertEqual(conversation.info.count("dalej czeka"), 1)
+        self.assertIn("zostały pytania bez odpowiedzi: Kogo zaprosić?.", conversation.info)
+        self.assertEqual(conversation.info.count("(Wiadomość wysłana do: Mama.)"), 2)
+
+    def test_another_waiting_message_keeps_its_note(self):
+        # review of 0d7ff7e: cleaning Mama's note does not touch Ola's
+        second = partial_letter("Zrób zupę.", [])
+        kompan, client, conversation, following = self._second_letter(SUMMED_UP, MORE, second, AFTER)
+        ola = QUESTIONS_LEFT.format("Ola", "Kiedy wracasz?")
+        conversation.skill_info(lambda info: info + ola)
+        write_and_send(following)
+        choose(following, NEXT)
+        last_told = told(client)
+        self.assertIn(ola, last_told)
+        self.assertNotIn("W wiadomości od: Mama", last_told)  # Mama's: all answered
 
     def test_yes_after_the_message_was_closed_starts_no_letter(self):
         # review of ap-gra#69: closed meanwhile (Nie odpowiadam) - Tak goes back, no letter

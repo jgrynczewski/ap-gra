@@ -85,8 +85,9 @@ GO_ON_ASK = "Odpowiadamy dalej na pytania od: {}?"
 NOT_SENT_INFO = " (List nie został wysłany.)"
 PUT_AWAY_INFO = " (List odłożony na później: wróci przy następnym pisaniu listu.)"
 TAKEN_OVER_INFO = " (Ten list ta osoba pisze dalej poza rozmową, z „Napisz list”.)"
-# What a letter told about the questions left; the next letter in the reply says it anew
-QUESTIONS_LEFT_TOLD = re.compile(".*?".join(re.escape(part) for part in QUESTIONS_LEFT.split("{}")), re.S)
+# What a letter told about the questions left of one message; a later letter of the reply
+# says it anew (the parts of QUESTIONS_LEFT around its two {})
+_LEFT_START, _LEFT_MIDDLE, _LEFT_END = QUESTIONS_LEFT.split("{}")
 NEW_LETTER = "Nowy list"
 ENTRY_BUTTON = "Napisz list"  # the entry screen in AP (napisz_list): starts this skill
 # "To wszystko, pokaż list" is the way out: never rejected, and only after it the letter
@@ -138,10 +139,14 @@ INTERFACE = {
 
 
 
-def without_questions_left(info: str) -> str:
-    """info without "... zostały pytania bez odpowiedzi ... dalej czeka": only the last letter
-    of a reply knows whether the message still waits (ablelab-plany #161)."""
-    return QUESTIONS_LEFT_TOLD.sub("", info)
+def without_note(info: str, message: dict | None) -> str:
+    """info without "W wiadomości od: <its writer> zostały pytania ... dalej czeka" - only
+    this message's notes (another waiting message keeps its own); the latest letter of a
+    reply knows whether the message still waits (ablelab-plany #161)."""
+    if not message:
+        return info
+    note = re.escape(_LEFT_START + writer(message) + _LEFT_MIDDLE) + ".*?" + re.escape(_LEFT_END)
+    return re.sub(note, "", info, flags=re.S)
 
 class LetterSession(Conversation):
     """One letter. self.setup - the stages before the AI and what was chosen:
@@ -288,7 +293,7 @@ class LetterSession(Conversation):
         elif stage == "go_on":
             if chosen == YES and not self._still_open(setup["go_on"]):
                 # closed meanwhile (e.g. "Nie odpowiadam" in Wiadomości): nothing left to answer
-                self._finish("", without_questions_left(self.info))
+                self._finish("", self.info)  # (_finish drops its stale "it still waits")
             elif chosen == YES:
                 self._go_on()
             else:  # Później: back as before, the message still waits in the mail
@@ -359,9 +364,10 @@ class LetterSession(Conversation):
         told = self.setup.get("told", "") + told  # (letters saved before 2026-12-31 carry it)
         conversation = self.kompan.get(self.setup["back_to"]) if self.setup.get("back_to") else None
         if self.setup.get("go_on"):  # a reply in parts: whether the message still waits, as it is now
-            told = without_questions_left(told) + self._left_note()
-            if conversation is not None:
-                conversation.skill_info(without_questions_left)  # an earlier letter's note is stale
+            message = self._go_on_message()
+            told = without_note(told, message) + self._left_note()
+            if conversation is not None:  # an earlier letter's note about it is stale
+                conversation.skill_info(lambda info: without_note(info, message))
         self.setup["end"] = text
         self.status = END
         if self.letters.draft_id() == self.id and not self.setup.get("resume"):
@@ -372,6 +378,10 @@ class LetterSession(Conversation):
             conversation.skill_done(told)  # AP is shown the conversation, where it stopped
         elif text:
             self._record([text])
+
+    def _go_on_message(self) -> dict | None:
+        """The message a reply in parts answers (open or not); None - none or gone."""
+        return self.kompan.correspondence.get(self.setup["go_on"]) if self.setup.get("go_on") else None
 
     def _still_open(self, message_id: str) -> dict | None:
         """The message by id while it still waits with questions; None - closed or all answered."""
@@ -397,16 +407,21 @@ class LetterSession(Conversation):
         is shown instead of this one (like "Piszemy dalej") and goes back where this
         one would have."""
         setup = self.setup
+        conversation = self.kompan.get(setup["back_to"]) if setup.get("back_to") else None
+        if conversation is not None:
+            # What this letter did, told before the next one starts (it may end at once, e.g.
+            # nobody to write to): right however the next one ends; its old note replaced
+            message = self._go_on_message()
+            news = without_note(self.info, message) + self._left_note()
+            conversation.skill_info(lambda info: without_note(info, message) + news)
         following = self.letters.start({"message": setup["go_on"], "people": setup["people"], "go_on": True,
                                         "back_to": setup.get("back_to", "")})
         setup.update(next=following.id, end="")
         self.status = END
         self.log.write("listy_dalej", nastepny=following.id)
         self._save()
-        conversation = self.kompan.get(setup["back_to"]) if setup.get("back_to") else None
         if conversation is not None:
-            # what this letter did, told now: right however the next one ends (sent, dropped, put away)
-            conversation.skill_moved(self.id, following.id, without_questions_left(self.info) + self._left_note())
+            conversation.skill_moved(self.id, following.id)
 
     def returns_to(self) -> str:
         """The conversation this letter goes back to when it ends; "" - none (any more)."""
