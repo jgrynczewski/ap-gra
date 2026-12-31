@@ -731,13 +731,14 @@ def site(url: str) -> str:
 
 
 def to_people(names: list[str]) -> str:
-    """"do: Mama, Jurek" - with the number from 3 people on: "do 10 osób: Jurek, Tata, ..."."""
+    """"do: Mama, Jurek" - with the number from 3 people on, every name still
+    read: "do 3 osób: Jurek, Tata, Mama" (the user hears who it goes to)."""
     listed = ", ".join(names)
     return TO_MANY_PEOPLE.format(len(names), listed) if len(names) > MANY_PEOPLE else TO_PEOPLE.format(listed)
 
 
 def for_line(names: list[str]) -> str:
-    """The first line of a message: "Do: Mama." or "Do 10 osób: Jurek, Tata, ..."."""
+    """The first line of a message: "Do: Mama." or "Do 3 osób: Jurek, Tata, Mama."."""
     return f"D{to_people(names)[1:]}."
 
 
