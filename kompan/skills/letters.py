@@ -22,12 +22,13 @@ from typing import Callable
 from kreator.ai import AI
 from kreator.wspolne import new_id
 
-from ..poczta import CLOSED
+from ..poczta import CLOSED, writer
 from ..rozmowa import (ANYONE_ELSE, EVERYBODY, LETTER_GO_ON, LETTER_LATER, LETTER_OTHER, MAX_OPTIONS, MIN_OPTIONS,
-                       MORE_PEOPLE, NEXT, NO_SKILL, SUMMARY_ANSWERS,
+                       MORE_PEOPLE, NEXT, NO_SKILL, PARTLY_ANSWERED, SUMMARY_ANSWERS,
                        NO, ONLY, PRZEKAZ, PYTANIE, SCHEMA, THATS_ALL, WHO_REPLY, WRITE_LETTER, YES, BLAD,
                        LIMIT, MYSLI,
                        Conversation, ConversationError, _write_json, paged, problems, stamp)
+from ..skrzynka import LATER
 from .base import Work
 from .outputs import SEND
 from .settings import SkillSettings
@@ -78,6 +79,8 @@ NO_PEOPLE = "Teraz nie da się napisać listu: nie ma nikogo na liście albo poc
 NOT_SENT_END = "List nie został wysłany."
 PUT_AWAY_END = "List odłożony. Wróci przy następnym pisaniu listu."
 DRAFT_ASK = "Czeka odłożony list do: {names}, „{title}”. Piszemy go dalej?"
+# A reply went, but questions of the message are left: the next letter at once (ablelab-plany #161)
+GO_ON_ASK = "Odpowiadamy dalej na pytania od: {}?"
 # What the conversation the letter came from hears, coming back (the user chose it there)
 NOT_SENT_INFO = " (List nie został wysłany.)"
 PUT_AWAY_INFO = " (List odłożony na później: wróci przy następnym pisaniu listu.)"
@@ -134,10 +137,12 @@ INTERFACE = {
 
 class LetterSession(Conversation):
     """One letter. self.setup - the stages before the AI and what was chosen:
-    {"stage": "draft" | "who" | "who_more" | "who_confirm" | "what" | "what_confirm" | "",
+    {"stage": "draft" | "who" | "who_more" | "who_confirm" | "what" | "what_confirm" | "go_on" | "",
      "people": [names], "candidates": [names], "page", "topic", "sentences", "draft": id,
      "next": id (the session shown instead, after "Piszemy dalej"), "end": text, "resume": status,
-     "back_to": the id of the conversation it came from and goes back to, "forward": the id of a bounce}"""
+     "back_to": the id of the conversation it came from and goes back to, "forward": the id of a bounce,
+     "go_on": the id of the message answered in part (after Wyślij), "told": what an earlier
+     letter of the same reply has to tell the conversation at the end}"""
     skill = LETTERS
     folds = False  # a letter is short; it is not part of the summary of conversations
 
@@ -163,7 +168,10 @@ class LetterSession(Conversation):
         "topic" - one of TOPICS, "sentences" - a few sentences from the
         conversation, "message" - the id of the message this letter answers or
         goes on from, "forward" - the id of a bounce (who to ask to pass it on
-        is chosen), "back_to" - the conversation to go back to at the end.
+        is chosen), "back_to" - the conversation to go back to at the end,
+        "go_on" - the rest of the questions after a letter that answered part of
+        the message: no confirming who to (the same people), straight to the AI,
+        "told" - what that letter has to tell the conversation at the end.
         What is given is shown to confirm with one button.
         draft - the id of a letter put away: asked about first."""
         context = context or {}
@@ -186,11 +194,15 @@ class LetterSession(Conversation):
             self.setup = {"stage": "", "people": people, "topic": topic if topic in TOPICS else "",
                           "sentences": str(context.get("sentences", ""))[:SENTENCES_CHARS].strip(),
                           "candidates": [], "page": 0, "message": message["id"] if message else "",
-                          "forward": bounce["id"] if bounce else "", "back_to": str(context.get("back_to", ""))}
+                          "forward": bounce["id"] if bounce else "", "back_to": str(context.get("back_to", "")),
+                          "go_on": message["id"] if message and context.get("go_on") else "",
+                          "told": str(context.get("told", ""))}
             if draft:
                 self._stage("draft", draft=draft)
             elif not reachable:
                 self._finish(NO_PEOPLE)
+            elif people and self.setup["go_on"] and self.reply_to:
+                self._what()  # who it goes to was settled in the letter before
             elif people:
                 self._stage("who_confirm")
             else:
@@ -235,6 +247,9 @@ class LetterSession(Conversation):
             title = draft.title() if draft else ""
             return (DRAFT_ASK.format(names=", ".join(draft.setup["people"]) if draft else "", title=title),
                     [LETTER_GO_ON, NEW_LETTER])
+        if stage == "go_on":
+            message = self.kompan.correspondence.get(setup["go_on"]) or {}
+            return GO_ON_ASK.format(writer(message) if message else names), [YES, LATER]
         if stage == "who_confirm":
             everybody = self._reply_people()
             if self.reply_to and len(everybody) > 1:
@@ -262,6 +277,11 @@ class LetterSession(Conversation):
                     return
             setup.pop("draft", None)
             self._who()
+        elif stage == "go_on":
+            if chosen == YES:
+                self._go_on()
+            else:  # Później: back as before, the message still waits in the mail
+                self._finish("", self.info)
         elif stage == "who_confirm":
             if chosen == SOMEONE_ELSE:
                 self._who()
@@ -313,6 +333,9 @@ class LetterSession(Conversation):
             message = self.kompan.correspondence.get(setup.get("message", ""))
             if message:
                 opening += "\n" + self.kompan.reply_opening(message, self.reply_to)
+                left = PARTLY_ANSWERED.format("; ".join(message.get("open_questions") or []))
+                if setup.get("go_on") and message.get("open_questions") and left not in opening:
+                    opening += left  # a reply to many people does not say it by itself
         elif self.reply_to:
             self.reply_to = None  # written to someone else: a new message
         self.opening = f"{stamp()} {opening}"
@@ -322,6 +345,7 @@ class LetterSession(Conversation):
     def _finish(self, text: str, told: str = NOT_SENT_INFO) -> None:
         """text - the last screen (none when going back to a conversation);
         told - what the conversation it came from hears."""
+        told = self.setup.get("told", "") + told  # also what the letters before it in this reply did
         self.setup["end"] = text
         self.status = END
         if self.letters.draft_id() == self.id and not self.setup.get("resume"):
@@ -333,6 +357,29 @@ class LetterSession(Conversation):
             conversation.skill_done(told)  # AP is shown the conversation, where it stopped
         elif text:
             self._record([text])
+
+    def _questions_left(self) -> dict | None:
+        """The message this letter answered only in part (Conversation._send keeps
+        reply_to for it then); None - nothing left."""
+        if not (self.reply_to and self.reply_to.get("wiadomosc")):
+            return None
+        message = self.kompan.correspondence.get(self.reply_to["wiadomosc"])
+        return message if message and message.get("open_questions") and message["stan"] != CLOSED else None
+
+    def _go_on(self) -> None:
+        """Tak at GO_ON_ASK: a next letter in the topic, with the questions left. It
+        is shown instead of this one (like "Piszemy dalej") and goes back where this
+        one would have."""
+        setup = self.setup
+        following = self.letters.start({"message": setup["go_on"], "people": setup["people"], "go_on": True,
+                                        "back_to": setup.get("back_to", ""), "told": setup.get("told", "") + self.info})
+        setup.update(next=following.id, end="")
+        self.status = END
+        self.log.write("listy_dalej", nastepny=following.id)
+        self._save()
+        conversation = self.kompan.get(setup["back_to"]) if setup.get("back_to") else None
+        if conversation is not None:
+            conversation.skill_moved(self.id, following.id)
 
     def returns_to(self) -> str:
         """The conversation this letter goes back to when it ends; "" - none (any more)."""
@@ -464,7 +511,11 @@ class LetterSession(Conversation):
         self.message = None
         self.log.write("przekaz_koniec", wynik=result)
         if result == "wyslij":
-            self._finish("", self.info)  # also the questions left without an answer (Conversation._send)
+            message = self._questions_left()
+            if message:
+                self._stage("go_on", go_on=message["id"])  # the next letter at once, if the user wants
+            else:
+                self._finish("", self.info)  # also the questions left without an answer (Conversation._send)
         else:
             self._finish(NOT_SENT_END)
         return ""
@@ -477,6 +528,8 @@ class LetterSession(Conversation):
                 self._message_answer(NEXT)  # already sent: closed, as after Dalej
             elif self.status not in (SETUP, END) and self.steps:
                 self.letters.put_away(self)
+            if self.status == SETUP and self.setup.get("stage") == "go_on":
+                self._finish("", self.info)  # the letter went: closed, as after Później
 
     def come_back(self) -> None:
         """WRÓĆ DO ROZMOWY into a letter put away (ZAKOŃCZ in it): not waiting any more."""

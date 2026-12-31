@@ -20,9 +20,9 @@ from kompan.rozmowa import (DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, 
                             LETTER_OTHER, LIMIT, NEXT, NO, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES,
                             ZMIEN_TEMAT, Kompan)
 from kompan.rozmowa import PROMPT as CONVERSATION_PROMPT  # noqa: E402
-from kompan.skills.letters import (DESCRIPTION, GIVE_UP, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, TAKEN_OVER_INFO,  # noqa: E402
+from kompan.skills.letters import (DESCRIPTION, GIVE_UP, GO_ON_ASK, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, TAKEN_OVER_INFO,  # noqa: E402
                                    LetterSession)  # noqa: E402
-from kompan.skrzynka import WRITE  # noqa: E402
+from kompan.skrzynka import LATER, WRITE  # noqa: E402
 from kompan.skills.letters import (DRAFT_ASK, END, GREETING_END, INVITATION, NOT_FINISHED, NOT_SHOWN_AFTER_YES, NOT_SUMMED_UP, IS_IT_RIGHT, LETTERS,  # noqa: E402
                                    NEW_LETTER, NEW_TOPIC, NO_PEOPLE, NOT_SENT_END, OPEN_TOPIC, OTHER, OTHER_TOPIC, PROMPT,
                                    PUT_AWAY_END, QUESTION, SETTLED_TOPIC, SOMEONE_ELSE, TOPICS, WHAT_ASK, WHO_ASK)
@@ -464,6 +464,20 @@ def conversation_letter(*after):
     return kompan, client, mailbox, kompan.new()
 
 
+def partial_letter(text, left):
+    """The letter's AI shows a reply; left - the questions it leaves without an answer."""
+    answer = said("Dobrze.", "Dalej", "Koniec", letter=True, message=("Wysłać?", text, ["Mama"], "Cześć Mamo,"))
+    answer["przekaz"]["unanswered"] = list(left)
+    return answer
+
+
+def write_and_send(session):
+    """Tak under the summary, To wszystko, Wyślij: the result of the sending."""
+    choose(session, YES)
+    choose(session, SHOW)
+    return choose(session, SEND)
+
+
 class FromConversationTest(unittest.TestCase):
     """Rozmowa -> Listy -> back to the same place (ablelab-plany #145)."""
 
@@ -592,6 +606,8 @@ class FromConversationTest(unittest.TestCase):
         choose(session, SHOW)
         choose(session, SEND)
         view = choose(session, NEXT)
+        self.assertEqual((view["tekst"], texts(view["opcje"])), (GO_ON_ASK.format("Mama"), [YES, LATER]))
+        view = choose(session, LATER)
         self.assertEqual(view["id"], conversation.id)
         # The choice that opened the message goes to the AI now, with what happened
         last = told(client)
@@ -617,12 +633,105 @@ class FromConversationTest(unittest.TestCase):
         choose(session, SHOW)
         choose(session, SEND)
         choose(session, NEXT)
+        choose(session, LATER)
         message = kompan.correspondence.postponed()[0]
         self.assertEqual((message["wspomniana_w"], message["przypomniana_w"]), (conversation.id, conversation.id))
         last = told(client)
         self.assertIn("zostały pytania bez odpowiedzi: Co ugotować?; Kogo zaprosić?", last)
         self.assertNotIn("Czeka odłożona wiadomość", last)  # told once, as questions left
         self.assertIsNone(conversation._mail_to_offer())  # "pora_na_wiadomosc" does not offer it again
+
+    def test_yes_goes_on_with_the_questions_left_in_a_next_letter(self):
+        # ablelab-plany #161: Tak - the next letter at once, no "Do: Mama. Zgadza się?" again
+        first = partial_letter("Przyjdę w niedzielę.", ["Co ugotować?", "Kogo zaprosić?"])
+        last = partial_letter("Zrób zupę, zaproś Jurka.", [])
+        kompan, client, mailbox = setup(said("Co robimy?", "Przeczytajmy wiadomość od Mamy", "Nic"),
+                                        SUMMED_UP, MORE, first, SUMMED_UP, MORE, last, AFTER)
+        kompan.correspondence.receive(mail(body="Przyjdziesz? Co ugotować? Kogo zaprosić? O której?"))
+        conversation = kompan.new()
+        choose(conversation, "Przeczytajmy wiadomość od Mamy")
+        choose(conversation, "Odpowiedz")
+        session = conversation.active()
+        choose(session, YES)
+        write_and_send(session)
+        calls = len(client.calls)
+        view = choose(session, NEXT)
+        self.assertEqual(len(client.calls), calls)  # the question is the program's, no AI
+        view = choose(session, YES)
+        following = conversation.active()
+        self.assertIsNot(following, session)
+        self.assertEqual(view["id"], following.id)  # AP talks to the next letter now
+        self.assertEqual(view["tekst"], SUMMED_UP["wypowiedz"])  # straight to the AI
+        opening = told(client)
+        self.assertIn("Bez odpowiedzi zostały pytania: Co ugotować?; Kogo zaprosić?", opening)
+        self.assertIn("bez powitania", opening)  # the topic goes on
+        self.assertEqual(following.setup["people"], ["Mama"])
+        view = write_and_send(following)
+        view = choose(following, NEXT)  # all answered: no question, back to the conversation
+        self.assertEqual(view["id"], conversation.id)
+        self.assertEqual(len(mailbox.mails), 2)
+        self.assertEqual(len({subject for _, subject, _ in mailbox.mails}), 1)  # one topic
+        last_told = told(client)
+        self.assertIn("zostały pytania bez odpowiedzi: Co ugotować?; Kogo zaprosić?", last_told)
+        self.assertEqual(last_told.count("(Wiadomość wysłana do: Mama.)"), 2)  # both letters
+        self.assertEqual(kompan.correspondence.postponed(), [])
+
+    def test_a_long_mail_is_answered_letter_by_letter_to_the_end(self):
+        # The shape of a real mail (owner 2026-12-29), with made-up text: an introduction,
+        # 8 numbered questions, 3 proposals with their own questions, a choice A-E
+        numbered = [f"{n}. Pytanie numer {n}?" for n in range(1, 9)]
+        proposals = [f"{r}. Propozycja {r}. Czy to by się przydało?" for r in ("I", "II", "III")]
+        body = ("Dzień dobry, piszę w sprawie programu. Odpowiedz tylko na to, na co chcesz, wystarczy krótko.\n"
+                + "\n".join(numbered) + "\n" + "\n".join(proposals)
+                + "\nCzy któryś chciałbyś przetestować?\nCo Cię interesuje? A. gry B. wiersze C. muzyka D. filmy E. coś innego"
+                + "\nJeśli jest coś jeszcze, napisz.")
+        questions = [f"Pytanie numer {n}?" for n in range(1, 9)] + ["Propozycje I-III?", "A-E?"]
+        letters = []
+        for n in range(4):  # three answers a letter: 10 questions, 4 letters
+            letters += [SUMMED_UP, MORE, partial_letter(f"Odpowiedzi, część {n + 1}.", questions[3 * (n + 1):])]
+        kompan, client, mailbox = setup(said("Co robimy?", "Przeczytajmy wiadomość od Mamy", "Nic"),
+                                        *letters, AFTER)
+        kompan.correspondence.receive(mail(body=body))
+        conversation = kompan.new()
+        view = choose(conversation, "Przeczytajmy wiadomość od Mamy")
+        while "Odpowiedz" not in texts(view["opcje"]):  # a long mail: read screen by screen
+            view = choose(conversation, texts(view["opcje"])[0])
+        choose(conversation, "Odpowiedz")
+        session = conversation.active()
+        choose(session, YES)
+        asked = 0
+        while True:
+            write_and_send(session)
+            view = choose(session, NEXT)
+            if view["id"] == conversation.id:
+                break
+            self.assertEqual(view["tekst"], GO_ON_ASK.format("Mama"))
+            asked += 1
+            choose(session, YES)
+            session = conversation.active()
+        self.assertEqual((asked, len(mailbox.mails)), (3, 4))
+        self.assertEqual(kompan.correspondence.postponed(), [])  # nothing waits any more
+
+    def test_go_on_question_survives_a_restart_and_zakoncz_closes_it(self):
+        first = partial_letter("Przyjdę w niedzielę.", ["Co ugotować?"])
+        kompan, client, _ = setup(said("Co robimy?", "Przeczytajmy wiadomość od Mamy", "Nic"),
+                                  SUMMED_UP, MORE, first, AFTER)
+        kompan.correspondence.receive(mail(body="Przyjdziesz? Co ugotować?"))
+        conversation = kompan.new()
+        choose(conversation, "Przeczytajmy wiadomość od Mamy")
+        choose(conversation, "Odpowiedz")
+        session = conversation.active()
+        choose(session, YES)
+        write_and_send(session)
+        choose(session, NEXT)
+        again = Kompan(kompan.data, AI(client=client), run=lambda work: work(), send=Mailbox())
+        back = again.get(conversation.id).active()
+        self.assertEqual((back.id, back.view()["tekst"]), (session.id, GO_ON_ASK.format("Mama")))
+        back.leave()  # ZAKOŃCZ: the letter went, closed as after Później
+        self.assertIs(again.get(conversation.id).active(), again.get(conversation.id))
+        self.assertEqual(back.status, END)
+        self.assertEqual(again.letters.draft_id(), "")
+        self.assertEqual(len(again.correspondence.postponed()), 1)  # the rest waits in the mail
 
     def test_reading_a_message_and_napisz_dalej(self):
         # NAPISZ DALEJ at the user's own message, in WIADOMOŚCI: Listy, in its topic

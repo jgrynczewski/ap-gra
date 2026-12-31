@@ -2337,6 +2337,14 @@ class Conversation:
     def returns_to(self) -> str:
         return ""  # a conversation goes back nowhere
 
+    def skill_moved(self, old: str, new: str) -> None:
+        """The skill's session goes on in another one (Listy: the rest of the questions
+        in a next letter): that one is what AP talks to and what comes back here."""
+        with self._lock:
+            if self.skill_session and self.skill_session.get("id") == old:
+                self.skill_session["id"] = new
+                self._save()
+
     def skill_done(self, info: str, ask: bool = True) -> None:
         """The skill's session ended (the letter went, was dropped or put away): the
         choice that started it goes to the AI with what happened, so the screen
