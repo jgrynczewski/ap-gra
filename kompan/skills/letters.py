@@ -286,7 +286,10 @@ class LetterSession(Conversation):
             setup.pop("draft", None)
             self._who()
         elif stage == "go_on":
-            if chosen == YES:
+            if chosen == YES and not self._still_open(setup["go_on"]):
+                # closed meanwhile (e.g. "Nie odpowiadam" in Wiadomości): nothing left to answer
+                self._finish("", without_questions_left(self.info))
+            elif chosen == YES:
                 self._go_on()
             else:  # Później: back as before, the message still waits in the mail
                 self._finish("", self.info)
@@ -342,7 +345,7 @@ class LetterSession(Conversation):
             if message:
                 opening += "\n" + self.kompan.reply_opening(message, self.reply_to)
                 left = PARTLY_ANSWERED.format("; ".join(message.get("open_questions") or []))
-                if setup.get("go_on") and message.get("open_questions") and left not in opening:
+                if setup.get("go_on") and self._still_open(message["id"]) and left not in opening:
                     opening += left  # a reply to many people does not say it by itself
         elif self.reply_to:
             self.reply_to = None  # written to someone else: a new message
@@ -354,6 +357,8 @@ class LetterSession(Conversation):
         """text - the last screen (none when going back to a conversation);
         told - what the conversation it came from hears."""
         told = self.setup.get("told", "") + told  # also what the letters before it in this reply did
+        if self.setup.get("go_on"):  # a letter answering the rest: the conversation hears the state now
+            told = without_questions_left(told) + self._left_note()
         self.setup["end"] = text
         self.status = END
         if self.letters.draft_id() == self.id and not self.setup.get("resume"):
@@ -365,6 +370,17 @@ class LetterSession(Conversation):
             conversation.skill_done(told)  # AP is shown the conversation, where it stopped
         elif text:
             self._record([text])
+
+    def _still_open(self, message_id: str) -> dict | None:
+        """The message by id while it still waits with questions; None - closed or all answered."""
+        message = self.kompan.correspondence.get(message_id) if message_id else None
+        return message if message and message.get("open_questions") and message["stan"] != CLOSED else None
+
+    def _left_note(self) -> str:
+        """For the last letter of a reply in parts: whether the message still waits, as it
+        is now - however this letter ended (sent, not sent, put away, an error)."""
+        message = self._still_open(self.setup.get("go_on", ""))
+        return QUESTIONS_LEFT.format(writer(message), "; ".join(message["open_questions"])) if message else ""
 
     def _questions_left(self) -> dict | None:
         """The message this letter answered only in part (Conversation._send keeps
@@ -402,7 +418,9 @@ class LetterSession(Conversation):
             came_from = self.setup.pop("back_to", "")
             conversation = self.kompan.get(came_from) if came_from else None
             if conversation is not None:
-                conversation.skill_done(TAKEN_OVER_INFO, ask=False)  # no AI in the conversation left behind
+                # what the letters before it in this reply did, too (e.g. the first one went)
+                told = without_questions_left(self.setup.pop("told", ""))
+                conversation.skill_done(told + TAKEN_OVER_INFO, ask=False)  # no AI in the conversation left behind
             self.status = self.setup.pop("resume", None) or self.status
             self.setup.pop("end", None)
             self.log.write("listy_powrot", status=self.status)

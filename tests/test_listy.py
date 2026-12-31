@@ -22,6 +22,7 @@ from kompan.rozmowa import (DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, 
 from kompan.rozmowa import PROMPT as CONVERSATION_PROMPT  # noqa: E402
 from kompan.skills.letters import (DESCRIPTION, GIVE_UP, GO_ON_ASK, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, TAKEN_OVER_INFO,  # noqa: E402
                                    LetterSession)  # noqa: E402
+from kompan.poczta import CLOSED  # noqa: E402
 from kompan.skrzynka import LATER, WRITE  # noqa: E402
 from kompan.skills.letters import (DRAFT_ASK, END, GREETING_END, INVITATION, NOT_FINISHED, NOT_SHOWN_AFTER_YES, NOT_SUMMED_UP, IS_IT_RIGHT, LETTERS,  # noqa: E402
                                    NEW_LETTER, NEW_TOPIC, NO_PEOPLE, NOT_SENT_END, OPEN_TOPIC, OTHER, OTHER_TOPIC, PROMPT,
@@ -735,6 +736,65 @@ class FromConversationTest(unittest.TestCase):
         last_told = told(client)
         self.assertEqual(last_told.count("dalej czeka"), 1)  # only what the last letter left
         self.assertIn("zostały pytania bez odpowiedzi: Kogo zaprosić?.", last_told)
+
+    def _second_letter(self, *answers):
+        """Mama's mail with 2 questions, the first letter answers 1, Tak at GO_ON_ASK:
+        (kompan, client, conversation, the second letter)."""
+        first = partial_letter("Przyjdę w niedzielę.", ["Co ugotować?"])
+        kompan, client, _ = setup(said("Co robimy?", "Przeczytajmy wiadomość od Mamy", "Nic"),
+                                  SUMMED_UP, MORE, first, *answers)
+        kompan.correspondence.receive(mail(body="Przyjdziesz? Co ugotować?"))
+        conversation = kompan.new()
+        choose(conversation, "Przeczytajmy wiadomość od Mamy")
+        choose(conversation, "Odpowiedz")
+        session = conversation.active()
+        choose(session, YES)
+        write_and_send(session)
+        choose(session, NEXT)
+        choose(session, YES)
+        return kompan, client, conversation, conversation.active()
+
+    def test_a_second_letter_not_sent_still_tells_the_questions_wait(self):
+        # review of ap-gra#69: Nie wysyłaj in the second letter - the conversation hears they wait
+        second = partial_letter("Zrób zupę.", [])
+        kompan, client, conversation, following = self._second_letter(SUMMED_UP, MORE, second, AFTER)
+        choose(following, YES)
+        choose(following, SHOW)
+        view = choose(following, DONT_SEND)
+        self.assertEqual(view["id"], conversation.id)
+        last_told = told(client)
+        self.assertIn("(Wiadomość wysłana do: Mama.)", last_told)  # the first letter went
+        self.assertIn("zostały pytania bez odpowiedzi: Co ugotować?", last_told)
+        self.assertEqual(last_told.count("dalej czeka"), 1)
+
+    def test_a_second_letter_resumed_from_napisz_list_tells_the_first_went(self):
+        # review of ap-gra#69: put away, then Piszemy dalej - the conversation still learns the first went
+        kompan, client, conversation, following = self._second_letter(SUMMED_UP, AFTER)
+        following.leave()  # ZAKOŃCZ: put away
+        choose(kompan.letters.start(), LETTER_GO_ON)
+        self.assertIn("(Wiadomość wysłana do: Mama.)", conversation.info)
+        self.assertIn(TAKEN_OVER_INFO, conversation.info)
+
+    def test_yes_after_the_message_was_closed_starts_no_letter(self):
+        # review of ap-gra#69: closed meanwhile (Nie odpowiadam) - Tak goes back, no letter
+        first = partial_letter("Przyjdę w niedzielę.", ["Co ugotować?"])
+        kompan, client, mailbox = setup(said("Co robimy?", "Przeczytajmy wiadomość od Mamy", "Nic"),
+                                        SUMMED_UP, MORE, first, AFTER)
+        kompan.correspondence.receive(mail(body="Przyjdziesz? Co ugotować?"))
+        conversation = kompan.new()
+        choose(conversation, "Przeczytajmy wiadomość od Mamy")
+        choose(conversation, "Odpowiedz")
+        session = conversation.active()
+        choose(session, YES)
+        write_and_send(session)
+        choose(session, NEXT)
+        message = kompan.correspondence.postponed()[0]
+        kompan.correspondence.update(message["id"], stan=CLOSED)
+        view = choose(session, YES)
+        self.assertEqual(view["id"], conversation.id)
+        self.assertIs(conversation.active(), conversation)
+        self.assertNotIn("dalej czeka", told(client))
+        self.assertEqual(len(mailbox.mails), 1)
 
     def test_go_on_question_survives_a_restart_and_zakoncz_closes_it(self):
         first = partial_letter("Przyjdę w niedzielę.", ["Co ugotować?"])
