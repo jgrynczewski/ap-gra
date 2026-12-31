@@ -770,9 +770,12 @@ class FromConversationTest(unittest.TestCase):
     def test_a_second_letter_resumed_from_napisz_list_tells_the_first_went(self):
         # review of ap-gra#69: put away, then Piszemy dalej - the conversation still learns the first went
         kompan, client, conversation, following = self._second_letter(SUMMED_UP, AFTER)
-        following.leave()  # ZAKOŃCZ: put away
-        choose(kompan.letters.start(), LETTER_GO_ON)
+        following.leave()  # ZAKOŃCZ: put away - the conversation already knows the first went
         self.assertIn("(Wiadomość wysłana do: Mama.)", conversation.info)
+        self.assertIn("zostały pytania bez odpowiedzi: Co ugotować?", conversation.info)
+        choose(kompan.letters.start(), LETTER_GO_ON)
+        self.assertEqual(conversation.info.count("(Wiadomość wysłana do: Mama.)"), 1)  # told once
+        self.assertEqual(conversation.info.count("dalej czeka"), 1)
         self.assertIn(TAKEN_OVER_INFO, conversation.info)
 
     def test_yes_after_the_message_was_closed_starts_no_letter(self):

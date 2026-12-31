@@ -356,16 +356,18 @@ class LetterSession(Conversation):
     def _finish(self, text: str, told: str = NOT_SENT_INFO) -> None:
         """text - the last screen (none when going back to a conversation);
         told - what the conversation it came from hears."""
-        told = self.setup.get("told", "") + told  # also what the letters before it in this reply did
-        if self.setup.get("go_on"):  # a letter answering the rest: the conversation hears the state now
+        told = self.setup.get("told", "") + told  # (letters saved before 2026-12-31 carry it)
+        conversation = self.kompan.get(self.setup["back_to"]) if self.setup.get("back_to") else None
+        if self.setup.get("go_on"):  # a reply in parts: whether the message still waits, as it is now
             told = without_questions_left(told) + self._left_note()
+            if conversation is not None:
+                conversation.skill_info(without_questions_left)  # an earlier letter's note is stale
         self.setup["end"] = text
         self.status = END
         if self.letters.draft_id() == self.id and not self.setup.get("resume"):
             self.letters.clear_draft()
         self.log.write("listy_koniec", tekst=text)
         self._save()
-        conversation = self.kompan.get(self.setup["back_to"]) if self.setup.get("back_to") else None
         if conversation is not None:
             conversation.skill_done(told)  # AP is shown the conversation, where it stopped
         elif text:
@@ -396,15 +398,15 @@ class LetterSession(Conversation):
         one would have."""
         setup = self.setup
         following = self.letters.start({"message": setup["go_on"], "people": setup["people"], "go_on": True,
-                                        "back_to": setup.get("back_to", ""),
-                                        "told": setup.get("told", "") + without_questions_left(self.info)})
+                                        "back_to": setup.get("back_to", "")})
         setup.update(next=following.id, end="")
         self.status = END
         self.log.write("listy_dalej", nastepny=following.id)
         self._save()
         conversation = self.kompan.get(setup["back_to"]) if setup.get("back_to") else None
         if conversation is not None:
-            conversation.skill_moved(self.id, following.id)
+            # what this letter did, told now: right however the next one ends (sent, dropped, put away)
+            conversation.skill_moved(self.id, following.id, without_questions_left(self.info) + self._left_note())
 
     def returns_to(self) -> str:
         """The conversation this letter goes back to when it ends; "" - none (any more)."""
@@ -418,9 +420,7 @@ class LetterSession(Conversation):
             came_from = self.setup.pop("back_to", "")
             conversation = self.kompan.get(came_from) if came_from else None
             if conversation is not None:
-                # what the letters before it in this reply did, too (e.g. the first one went)
-                told = without_questions_left(self.setup.pop("told", ""))
-                conversation.skill_done(told + TAKEN_OVER_INFO, ask=False)  # no AI in the conversation left behind
+                conversation.skill_done(TAKEN_OVER_INFO, ask=False)  # no AI in the conversation left behind
             self.status = self.setup.pop("resume", None) or self.status
             self.setup.pop("end", None)
             self.log.write("listy_powrot", status=self.status)
