@@ -29,7 +29,7 @@ from .notatki import GUESS
 from .rozmowa import INTERFACE, RETURN_LABEL, ConversationError, Conversation, Kompan
 from .poczta import Inbox, writer
 from .wiersze import studio_export
-from .skrzynka import MAIL_BUTTON, POCZTA, ROZMOWA, entry_news, postponed_news
+from .skrzynka import POCZTA, ROZMOWA, entry_news, mail_button, postponed_news
 from .wiadomosci import Gmail
 from .koszty import CONVERSATION, Costs
 from .skills import SkillSettings, load_settings
@@ -238,15 +238,14 @@ def _working(kompan) -> dict:
 def _mail_entry(kompan) -> dict:
     new = kompan.correspondence.new()
     names = list(dict.fromkeys(writer(m) for m in new))
-    waiting = len(kompan.correspondence.waiting())
     news = entry_news(kompan.correspondence, new) if names else ""
     if not news:
         # Nothing new, but something put off for later: a reminder (PÓŹNIEJ changes nothing then)
         postponed = kompan.correspondence.postponed()
         if postponed:
             news = postponed_news(list(dict.fromkeys(writer(m) for m in postponed)), len(postponed))
-    button = ((f"{MAIL_BUTTON} ({waiting})" if waiting else MAIL_BUTTON)
-              if kompan.correspondence.people_list() else "")
+    # Only never opened ones: read and not answered are not "nieprzeczytane" (#185)
+    button = mail_button(len(new)) if kompan.correspondence.people_list() else ""
     kompan.record_texts([news, button])
     return {"poczta_ogloszenie": {"text": news, "audio": audio_of(kompan.narrator, news, AUDIO_URL)} if news else None,
             "poczta_przycisk": {"text": button, "audio": audio_of(kompan.narrator, button, AUDIO_URL)}

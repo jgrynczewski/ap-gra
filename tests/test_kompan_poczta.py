@@ -1853,7 +1853,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((health["poczta_nowe"], health["poczta_czeka"], health["poczta_jest"]),
                          (["Mama"], 1, True))
         self.assertEqual(health["poczta_ogloszenie"]["text"], "Masz nową wiadomość. Pisze Mama.")
-        self.assertEqual(health["poczta_przycisk"]["text"], "Wiadomości (1)")
+        self.assertEqual(health["poczta_przycisk"]["text"], "Wiadomości (1 nieprzeczytana wiadomość)")
         said_now = self.api.post("/v1/kompan/powiadomienia", json={"startup": False}).json()["say"]
         self.assertEqual(len(said_now), 1)
         self.api.post("/v1/kompan/poczta/pozniej")
@@ -1861,6 +1861,8 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(health["poczta_nowe"], [])
         # Put off for later: reminded at every entry, Później changes nothing
         self.assertEqual(health["poczta_ogloszenie"]["text"], "Czeka na Ciebie wiadomość od: Mama. Przeczytać?")
+        # Not new any more: the button has no unread count (the announcement above reminds)
+        self.assertEqual(health["poczta_przycisk"]["text"], "Wiadomości")
         self.api.post("/v1/kompan/poczta/pozniej")
         self.assertEqual(self.api.get("/v1/kompan/health").json()["poczta_czeka"], 1)
         view = self.api.post("/v1/kompan/poczta/start", json={"tryb": "nowe"}).json()
@@ -1871,6 +1873,19 @@ class ApiTest(unittest.TestCase):
         view = self.api.post(f"/v1/kompan/rozmowy/{view['id']}/odpowiedz", json={"opcja": 1}).json()  # Tak
         self.assertEqual((view["status"], view["tekst"]), (PYTANIE, "Co odpowiesz?"))
         self.assertEqual(self.api.post("/v1/kompan/poczta/odpowiedz", json={"opcja": 1}).status_code, 409)
+
+
+class MailButtonTest(unittest.TestCase):
+    """The Wiadomości button says how many messages are unread, in Polish plural (#185)."""
+
+    def test_plural(self):
+        from kompan.skrzynka import mail_button
+        self.assertEqual(mail_button(0), "Wiadomości")
+        self.assertEqual(mail_button(1), "Wiadomości (1 nieprzeczytana wiadomość)")
+        for n in (2, 4, 22, 104):
+            self.assertEqual(mail_button(n), f"Wiadomości ({n} nieprzeczytane wiadomości)")
+        for n in (5, 12, 14, 21, 25, 112):
+            self.assertEqual(mail_button(n), f"Wiadomości ({n} nieprzeczytanych wiadomości)")
 
 
 if __name__ == "__main__":
