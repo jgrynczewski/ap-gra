@@ -1005,9 +1005,9 @@ class MessagesTest(unittest.TestCase):
         self.assertFalse(view["mozna_wrocic"])
         conversation.answer(1)  # Mama
         view = conversation.view()
-        self.assertEqual((view["tekst"], texts(view["opcje"])), (ANYONE_ELSE, ["Jurek", "Tata", THATS_ALL]))
-        conversation.answer(1)  # Jurek
-        conversation.answer(2)  # To wszystko
+        self.assertEqual((view["tekst"], texts(view["opcje"])), (ANYONE_ELSE, [THATS_ALL, "Jurek", "Tata"]))
+        conversation.answer(2)  # Jurek
+        conversation.answer(1)  # To wszystko (first, ablelab-plany#180)
         view = conversation.view()
         self.assertTrue(view["tekst"].startswith("Do: Mama, Jurek.\n\n" + LEKI[1]), view["tekst"])
         self.assertEqual(texts(view["opcje"]), [SEND, FIX, DONT_SEND])
@@ -1034,7 +1034,7 @@ class MessagesTest(unittest.TestCase):
     def test_what_was_sent_is_not_lost_after_back(self):
         kompan, client, mailbox, conversation = self.flow(A2, A2, A3)
         conversation.answer(1)  # Mama
-        conversation.answer(3)  # To wszystko
+        conversation.answer(1)  # To wszystko (first, ablelab-plany#180)
         conversation.answer(1)  # Wyślij
         conversation.answer(1)  # Dalej
         works = []
@@ -1058,7 +1058,7 @@ class MessagesTest(unittest.TestCase):
         subject = ("Przekazać?", "Leki dostaję za późno.", ["Mama"], "Cześć Mamo,", "Leki za późno")
         kompan, client, mailbox, conversation = self.flow(said("Dobrze.", "OK", "Dalej"), message=subject)
         conversation.answer(1)  # Mama
-        conversation.answer(3)  # To wszystko
+        conversation.answer(1)  # To wszystko (first, ablelab-plany#180)
         conversation.answer(1)  # Wyślij
         self.assertEqual(mailbox.mails[0][1], "Leki za późno")  # the conversation is "Mecz"
         [topic] = kompan.correspondence.topics("Mama")
@@ -1071,7 +1071,7 @@ class MessagesTest(unittest.TestCase):
             said("Coś jeszcze?", "Tak", "Nie", message=again),
             said("Coś jeszcze?", "Tak", "Nie", message=fresh))
         conversation.answer(1)  # Mama
-        conversation.answer(3)  # To wszystko
+        conversation.answer(1)  # To wszystko (first, ablelab-plany#180)
         conversation.answer(1)  # Wyślij
         conversation.answer(1)  # Dalej
         conversation.answer(1)  # Tak - the AI repeats the sent text and has to make a new one
@@ -1096,7 +1096,7 @@ class MessagesTest(unittest.TestCase):
     def test_dont_send_asks_the_ai_again(self):
         kompan, client, mailbox, conversation = self.flow(A2)
         conversation.answer(1)  # Mama
-        conversation.answer(3)  # To wszystko
+        conversation.answer(1)  # To wszystko (first, ablelab-plany#180)
         self.assertEqual(texts(conversation.view()["opcje"]), [SEND, FIX, DONT_SEND])
         conversation.answer(3)  # Nie wysyłaj
         self.assertEqual(len(client.calls), 2)
@@ -1143,7 +1143,7 @@ class MessagesTest(unittest.TestCase):
             said("Co poprawić?", "Za mało szczegółów", "Coś jest nieprawdą"),
             said("Dobrze.", "OK", "Dalej", message=better))
         conversation.answer(2)  # Jurek
-        conversation.answer(3)  # To wszystko
+        conversation.answer(1)  # To wszystko (first, ablelab-plany#180)
         conversation.answer(2)  # Popraw
         self.assertIn("Popraw wiadomość.", client.calls[1]["messages"][-1]["content"][0]["text"])
         self.assertEqual(conversation.view()["tekst"], "Co poprawić?")
@@ -1157,7 +1157,7 @@ class MessagesTest(unittest.TestCase):
         greeted = ("Przekazać?", "Leki dostaję za późno.", ["Mama"], "Cześć Mamo,")
         _, _, mailbox, conversation = self.flow(said("Dobrze.", "OK", "Dalej"), message=greeted)
         conversation.answer(1)  # Mama
-        conversation.answer(3)  # To wszystko
+        conversation.answer(1)  # To wszystko (first, ablelab-plany#180)
         self.assertTrue(conversation.view()["tekst"].startswith(
             "Do: Mama.\n\nCześć Mamo, Leki dostaję za późno."), conversation.view()["tekst"])
         conversation.answer(1)  # Wyślij
@@ -1170,8 +1170,8 @@ class MessagesTest(unittest.TestCase):
         greeted = ("Przekazać?", "Leki dostaję za późno.", ["Mama"], "Cześć Mamo,")
         _, _, mailbox, conversation = self.flow(said("Dobrze.", "OK", "Dalej"), message=greeted)
         conversation.answer(1)  # Mama
-        conversation.answer(1)  # Jurek
-        conversation.answer(2)  # To wszystko
+        conversation.answer(2)  # Jurek
+        conversation.answer(1)  # To wszystko (first, ablelab-plany#180)
         conversation.answer(1)  # Wyślij
         self.assertEqual({m[2].split("\n")[0] for m in mailbox.mails}, {"Dzień dobry,"})
 
@@ -1187,21 +1187,31 @@ class MessagesTest(unittest.TestCase):
         self.assertNotIn("Opis: \n", known)
 
     def test_more_people_than_fit(self):
-        names = ["A", "B", "C", "D", "E"]
+        names = ["A", "B", "C", "D", "E", "F", "G", "H"]  # 7 buttons on a screen (ablelab-plany#180)
         _, _, _, conversation = self.flow(names=names, message=(LEKI[0], LEKI[1], []))
         pages = []
         for _ in range(4):
             options = texts(conversation.view()["opcje"])
             pages.append(options)
             conversation.answer(options.index(MORE_PEOPLE) + 1)
-        self.assertEqual(pages, [["A", "B", MORE_PEOPLE, NOBODY], ["C", "D", MORE_PEOPLE, NOBODY],
-                                 ["E", MORE_PEOPLE, NOBODY], ["A", "B", MORE_PEOPLE, NOBODY]])
+        self.assertEqual(pages, [["A", "B", "C", "D", "E", MORE_PEOPLE, NOBODY], ["F", "G", "H", MORE_PEOPLE, NOBODY]] * 2)
+
+    def test_anyone_else_has_thats_all_first_on_every_page(self):
+        # ablelab-plany#180: the first button is the easiest one with scanning
+        names = ["A", "B", "C", "D", "E", "F", "G", "H"]
+        _, _, _, conversation = self.flow(names=names, message=(LEKI[0], LEKI[1], []))
+        conversation.answer(1)  # A
+        first = texts(conversation.view()["opcje"])
+        conversation.answer(first.index(MORE_PEOPLE) + 1)
+        second = texts(conversation.view()["opcje"])
+        self.assertEqual([first, second], [[THATS_ALL, "B", "C", "D", "E", "F", MORE_PEOPLE],
+                                           [THATS_ALL, "G", "H", MORE_PEOPLE]])
 
     def test_failed_send_waits_and_the_ai_hears_once(self):
         kompan, client, mailbox, conversation = self.flow(A2, A3, A1)
         mailbox.down = True
         conversation.answer(1)  # Mama
-        conversation.answer(3)  # To wszystko
+        conversation.answer(1)  # To wszystko (first, ablelab-plany#180)
         conversation.answer(1)  # Wyślij
         self.assertEqual([m["stan"] for m in kompan.outbox.waiting()], [WAITING])
         self.assertEqual(conversation.view()["tekst"], "Wiadomość do: Mama jeszcze nie wyszła. "
@@ -1224,7 +1234,7 @@ class MessagesTest(unittest.TestCase):
         kompan, client, mailbox, conversation = self.flow(A1)
         mailbox.down = True
         conversation.answer(1)
-        conversation.answer(3)
+        conversation.answer(1)  # To wszystko (first, ablelab-plany#180)
         conversation.answer(1)
         new = kompan.new()
         self.assertIn("Wciąż nie udało się wysłać wiadomości do: Mama", new.opening)
@@ -1246,7 +1256,7 @@ class MessagesTest(unittest.TestCase):
         self.assertIn(LEKI[0], recorder.texts)
         self.assertTrue(set(PEOPLE) <= set(recorder.texts))
         conversation.answer(1)
-        conversation.answer(3)  # To wszystko
+        conversation.answer(1)  # To wszystko (first, ablelab-plany#180)
         self.assertEqual(recorder.texts[-1], conversation.view()["tekst"])
         conversation.answer(1)  # Wyślij - the result
         self.assertEqual(recorder.texts[-1], conversation.view()["tekst"])
@@ -1257,7 +1267,7 @@ class MessagesTest(unittest.TestCase):
         kompan.outbox.run = lambda work: threading.Thread(target=work, daemon=True).start()
         kompan.outbox.send = lambda *mail: release.wait(5)  # no internet: a long timeout
         conversation.answer(1)
-        conversation.answer(3)
+        conversation.answer(1)  # To wszystko (first, ablelab-plany#180)
         with mock.patch("kompan.rozmowa.SEND_WAIT", 0.2):
             conversation.answer(1)  # Wyślij - the sending hangs, the result does not wait for it
         self.assertIn("Mama jeszcze nie wyszła", conversation.view()["tekst"])

@@ -239,6 +239,9 @@ ALREADY_SENT = ("pole przekaz.tresc: ta wiadomość już wyszła w tej rozmowie;
 COMMON_GREETING = "Dzień dobry,"
 ASK_LINES = 3
 NOBODY, MORE_PEOPLE, THATS_ALL = "Nikomu", "Inne osoby", "To wszystko"
+# Choosing who a letter goes to: a whole screen of AP, not the 4 of the AI's fresh answers
+# (owner 2026-12-31, ablelab-plany#180; until the gallery, #210)
+PEOPLE_OPTIONS = 7
 ANYONE_ELSE = "Komuś jeszcze?"
 SEND, FIX, DONT_SEND = "Wyślij", "Popraw", "Nie wysyłaj"
 # The first sentence read aloud: who the message goes to, so it can still be stopped
@@ -603,16 +606,20 @@ def offer_number(answer: dict) -> int:
     return len(answer["opcje"]) + bool((answer.get("szukaj") or NO_SEARCH)["zapytanie"]) + 1
 
 
-def paged(names: list[str], page: int, last: str | None) -> list[str]:
+def paged(names: list[str], page: int, last: str | None, first: str | None = None,
+          per_page: int = MAX_OPTIONS) -> list[str]:
     """People to choose, a page of them with "Inne osoby" when they do not fit;
-    last - the button after them (None = no such button)."""
+    last - the button after them, first - the button before them, on every page
+    (None = no such button); per_page - buttons on a screen, all of them counted."""
+    head = [first] if first else []
     tail = [last] if last else []
-    if len(names) <= MAX_OPTIONS - len(tail):
-        return names + tail
-    per = MAX_OPTIONS - 1 - len(tail)  # room for "Inne osoby" and the last button
+    room = per_page - len(head) - len(tail)
+    if len(names) <= room:
+        return head + names + tail
+    per = room - 1  # room for "Inne osoby" too
     pages = -(-len(names) // per)
     start = page % pages * per
-    return names[start:start + per] + [MORE_PEOPLE, *tail]
+    return head + names[start:start + per] + [MORE_PEOPLE, *tail]
 
 
 def problems(answer: dict, people: list[str] = (), sent: list[str] = (),
@@ -1906,9 +1913,10 @@ class Conversation:
         if flow["etap"] == "komu":
             return WHO_REPLY, flow["kandydaci"] + [NOBODY]
         rest = [name for name in flow["kandydaci"] if name not in flow["odbiorcy"]]
-        first = flow["etap"] == "kto"
-        text, last = (flow["pytanie"], NOBODY) if first else (ANYONE_ELSE, THATS_ALL)
-        return text, paged(rest, flow["strona"], last)
+        if flow["etap"] == "kto":
+            return flow["pytanie"], paged(rest, flow["strona"], NOBODY, per_page=PEOPLE_OPTIONS)
+        # "To wszystko" first: with scanning the first button is the easiest one (ablelab-plany#180)
+        return ANYONE_ELSE, paged(rest, flow["strona"], None, first=THATS_ALL, per_page=PEOPLE_OPTIONS)
 
     def _message_answer(self, chosen: str) -> str:
         """Returns a text to record before it is shown ("" - none)."""
