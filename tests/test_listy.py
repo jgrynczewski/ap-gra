@@ -16,7 +16,7 @@ from test_kompan_poczta import mail, people  # noqa: E402
 from test_kreator import FakeClient  # noqa: E402
 
 from kompan.koszty import CONVERSATION, Costs  # noqa: E402
-from kompan.rozmowa import (DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, LETTER_GO_ON, LETTER_LATER,  # noqa: E402
+from kompan.rozmowa import (ANYONE_ELSE, MORE_PEOPLE, DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, LETTER_GO_ON, LETTER_LATER,  # noqa: E402
                             LETTER_OTHER, LIMIT, NEXT, NO, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES,
                             ZMIEN_TEMAT, Kompan)
 from kompan.rozmowa import PROMPT as CONVERSATION_PROMPT  # noqa: E402
@@ -93,7 +93,7 @@ class WholeLetterTest(unittest.TestCase):
         self.assertEqual(texts(view["opcje"]), ["Mama", "Jurek", "Sąsiad", GIVE_UP])  # not "Nikomu"
         self.assertEqual((view["stale"], view["mozna_wrocic"]), ([], False))
         view = choose(session, "Mama")
-        self.assertEqual(texts(view["opcje"]), ["Jurek", "Sąsiad", THATS_ALL])  # Komuś jeszcze?
+        self.assertEqual(texts(view["opcje"]), [THATS_ALL, "Jurek", "Sąsiad"])  # Komuś jeszcze? (#180)
         view = choose(session, THATS_ALL)
         self.assertEqual(view["tekst"], WHAT_ASK)
         self.assertEqual(texts(view["opcje"]), TOPICS)
@@ -157,7 +157,7 @@ class WholeLetterTest(unittest.TestCase):
         session = kompan.letters.start()
         choose(session, "Mama")
         view = choose(session, "Jurek")
-        self.assertEqual(texts(view["opcje"]), ["Sąsiad", THATS_ALL])
+        self.assertEqual(texts(view["opcje"]), [THATS_ALL, "Sąsiad"])
         choose(session, THATS_ALL)
         choose(session, QUESTION)
         self.assertIn("Do: Mama, Jurek.", told(client))
@@ -695,7 +695,7 @@ class ApiTest(unittest.TestCase):
             view = api.post("/v1/kompan/rozmowy", json={"umiejetnosc": "listy"}).json()
             self.assertEqual((view["status"], view["tekst"]), (PRZEKAZ, WHO_ASK))
             view = api.post(f"/v1/kompan/rozmowy/{view['id']}/odpowiedz", json={"opcja": 1}).json()
-            self.assertEqual(view["opcje"][-1]["tekst"], THATS_ALL)
+            self.assertEqual(view["opcje"][0]["tekst"], THATS_ALL)
             self.assertEqual(api.get(f"/v1/kompan/rozmowy/{view['id']}").json()["tekst"], view["tekst"])
             self.assertEqual(api.post(f"/v1/kompan/rozmowy/{view['id']}/wroc").status_code, 409)
             self.assertEqual(api.post("/v1/kompan/rozmowy", json={"umiejetnosc": "nieznana"}).status_code, 422)
@@ -745,6 +745,44 @@ class PagedTest(unittest.TestCase):
         self.assertEqual(first[-1], MORE_PEOPLE)
         self.assertEqual(set(first[:-1]) | set(second[:-1]), set(names))
         self.assertEqual(paged(names, 0, THATS_ALL)[-2:], [MORE_PEOPLE, THATS_ALL])
+
+    def test_a_button_first_on_every_page(self):
+        from kompan.rozmowa import MORE_PEOPLE, PEOPLE_OPTIONS, paged
+        names = [f"Osoba {n}" for n in range(1, 11)]
+        pages = [paged(names, page, None, first=THATS_ALL, per_page=PEOPLE_OPTIONS) for page in range(3)]
+        self.assertEqual(pages[0], [THATS_ALL, *names[:5], MORE_PEOPLE])
+        self.assertEqual(pages[1], [THATS_ALL, *names[5:], MORE_PEOPLE])
+        self.assertEqual(pages[2], pages[0])  # round again
+        self.assertEqual(paged(names[:6], 0, None, first=THATS_ALL, per_page=PEOPLE_OPTIONS),
+                         [THATS_ALL, *names[:6]])  # all fit: no "Inne osoby"
+
+
+def ten_people(data):
+    """osoby.json with 10 people (the evening of 2026-12-28 had as many)."""
+    import json
+    (data / "osoby.json").write_text(json.dumps({"uzytkownik": "U", "osoby": [
+        {"imie": f"Osoba {n}", "email": f"o{n}@example.com", "wiadomosci": True} for n in range(1, 11)]}),
+        encoding="utf-8")
+
+
+class PeopleScreensTest(unittest.TestCase):
+    """ablelab-plany#180: 7 people's buttons a screen, "To wszystko" first on "Komuś jeszcze?"."""
+
+    def test_who_and_anyone_else_in_listy(self):
+        kompan, _, _ = setup()
+        ten_people(kompan.data)
+        session = kompan.letters.start()
+        view = session.view()
+        names = [f"Osoba {n}" for n in range(1, 11)]
+        self.assertEqual(texts(view["opcje"]), [*names[:5], MORE_PEOPLE, GIVE_UP])  # people first here
+        view = choose(session, "Osoba 1")
+        self.assertEqual((view["tekst"], texts(view["opcje"])),
+                         (ANYONE_ELSE, [THATS_ALL, *names[1:6], MORE_PEOPLE]))
+        view = choose(session, MORE_PEOPLE)
+        self.assertEqual(texts(view["opcje"]), [THATS_ALL, *names[6:], MORE_PEOPLE])
+        view = choose(session, THATS_ALL)
+        self.assertEqual(view["tekst"], WHAT_ASK)
+        self.assertEqual(session.setup["people"], ["Osoba 1"])
 
 
 if __name__ == "__main__":
