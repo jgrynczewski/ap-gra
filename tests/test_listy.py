@@ -5,6 +5,7 @@ the letter, Wyślij. No internet, no key, no cost."""
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,7 +21,7 @@ from kompan.rozmowa import (ANYONE_ELSE, MORE_PEOPLE, DONT_SEND, FIX, FIXED, INN
                             LETTER_OTHER, LIMIT, NEXT, NO, PRZEKAZ, PYTANIE, SEND, THATS_ALL, YES,
                             ZMIEN_TEMAT, Kompan)
 from kompan.rozmowa import PROMPT as CONVERSATION_PROMPT  # noqa: E402
-from kompan.rozmowa import QUESTIONS_LEFT  # noqa: E402
+from kompan.rozmowa import QUESTIONS_LEFT, Conversation  # noqa: E402
 from kompan.skills.letters import (DESCRIPTION, GIVE_UP, GO_ON_ASK, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, TAKEN_OVER_INFO,  # noqa: E402
                                    LetterSession)  # noqa: E402
 from kompan.poczta import CLOSED  # noqa: E402
@@ -851,8 +852,19 @@ class FromConversationTest(unittest.TestCase):
         self.assertIsNone(session.mail_end())  # went on in the next letter, still going
         write_and_send(following)
         choose(following, NEXT)
-        self.assertEqual(session.mail_end(), "")  # asked by the first letter's id (review of c39c4d5)
+        self.assertIs(session.active(), following)  # AP's requests by the first id (review of c39c4d5)
+        self.assertEqual(session.active().mail_end(), "")
         self.assertIsNone(following.mail_end())  # once
+
+    def test_a_letter_put_away_taken_up_again_elsewhere_is_not_the_old_ones(self):
+        # review of 53d81cd: only the letter it goes on from leads to it
+        session = SimpleNamespace(id="S", setup={"next": "D"})
+        draft = SimpleNamespace(setup={"from": "T"}, active=lambda: "D")
+        session.letters = SimpleNamespace(get=lambda sid: draft if sid == "D" else None)
+        with patch.object(Conversation, "active", lambda self: self):
+            self.assertIs(LetterSession.active(session), session)
+            draft.setup["from"] = "S"
+            self.assertEqual(LetterSession.active(session), "D")
 
     def test_yes_after_the_message_was_closed_starts_no_letter(self):
         # review of ap-gra#69: closed meanwhile (Nie odpowiadam) - Tak goes back, no letter

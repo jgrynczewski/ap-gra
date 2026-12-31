@@ -210,7 +210,8 @@ class LetterSession(Conversation):
                           "forward": bounce["id"] if bounce else "", "back_to": str(context.get("back_to", "")),
                           "go_on": message["id"] if message and context.get("go_on") else "",
                           "told": str(context.get("told", "")),
-                          "note": str(context.get("note", ""))}  # the note an earlier letter left there
+                          "note": str(context.get("note", "")),  # the note an earlier letter left there
+                          "from": str(context.get("from", ""))}  # the letter this one goes on from
             if to_mail:
                 self.setup["to_mail"] = True
             if draft:
@@ -292,7 +293,7 @@ class LetterSession(Conversation):
                     setup["next"] = draft.id
                     to_mail = bool(setup.pop("to_mail", False))  # the letter put away ends where this one would
                     self._finish("")
-                    draft.resume(to_mail)
+                    draft.resume(to_mail, self.id)
                     return
             setup.pop("draft", None)
             self._who()
@@ -417,7 +418,7 @@ class LetterSession(Conversation):
             news = without_questions_left(self.info) + note
             conversation.skill_info(lambda info: (info.replace(earlier, "") if earlier else info) + news)
         following = self.letters.start({"message": setup["go_on"], "people": setup["people"], "go_on": True,
-                                        "back_to": setup.get("back_to", ""), "note": note},
+                                        "back_to": setup.get("back_to", ""), "note": note, "from": self.id},
                                        to_mail=bool(setup.get("to_mail")))  # from WIADOMOŚCI: the last one goes back there
         setup.update(next=following.id, end="")
         self.status = END
@@ -430,12 +431,13 @@ class LetterSession(Conversation):
         """The conversation this letter goes back to when it ends; "" - none (any more)."""
         return self.setup.get("back_to", "") if self.status != END else ""
 
-    def resume(self, to_mail: bool = False) -> None:
+    def resume(self, to_mail: bool = False, came_from: str = "") -> None:
         """"Piszemy dalej" at a letter put away: from where it stopped. Started
         from NAPISZ LIST now, it ends there, not in the conversation it came from
-        (to_mail - NAPISZ LIST in WIADOMOŚCI: back there)."""
+        (to_mail - NAPISZ LIST in WIADOMOŚCI: back there; came_from - the letter it goes on from)."""
         with self._lock:
             self.letters.clear_draft()
+            self.setup["from"] = came_from
             self.setup.pop("to_mail", None)
             if to_mail:
                 self.setup["to_mail"] = True
@@ -592,15 +594,9 @@ class LetterSession(Conversation):
 
     def mail_end(self) -> str | None:
         """A letter started in WIADOMOŚCI has ended: its last text ("" - none),
-        once - the mailbox is shown from now on. None - not such a letter. A letter that went
-        on in another (a reply in parts, the letter put away) asks that one: it ends there."""
+        once - the mailbox is shown from now on. None - not such a letter."""
         with self._lock:
-            following = self.setup.get("next", "") if self.status == END else ""
-        if following:
-            session = self.letters.get(following)
-            return session.mail_end() if session is not None else None
-        with self._lock:
-            if self.status != END or not self.setup.get("to_mail"):
+            if self.status != END or not self.setup.get("to_mail") or self.setup.get("next"):
                 return None
             self.setup.pop("to_mail")
             self._save()
@@ -639,6 +635,17 @@ class LetterSession(Conversation):
 
     def title(self) -> str:
         return super().title() or ", ".join(self.setup.get("people", []))
+
+    def active(self):
+        """A letter that went on in another (a reply in parts, the letter put away): AP's
+        requests by its id go to that one - also a choice, WRÓĆ DO ROZMOWY and the end in
+        WIADOMOŚCI. Only while that one goes on from this letter (a letter put away may be
+        taken up again from another)."""
+        nid = self.setup.get("next", "")
+        following = self.letters.get(nid) if nid else None
+        if following is not None and following.setup.get("from") == self.id:
+            return following.active()
+        return super().active()
 
     def view(self) -> dict:
         following = self.letters.get(self.setup.get("next", "")) if self.setup.get("next") else None
