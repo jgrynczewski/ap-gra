@@ -29,7 +29,7 @@ from .notatki import GUESS
 from .rozmowa import INTERFACE, RETURN_LABEL, ConversationError, Conversation, Kompan
 from .poczta import Inbox, writer
 from .wiersze import studio_export
-from .skrzynka import MAIL_BUTTON, POCZTA, ROZMOWA, entry_news, postponed_news
+from .skrzynka import POCZTA, ROZMOWA, entry_news, mail_button, postponed_news
 from .wiadomosci import Gmail
 from .koszty import CONVERSATION, Costs
 from .skills import SkillSettings, load_settings
@@ -179,8 +179,14 @@ def _conversation(cid: str) -> Conversation:
 
 def _view(conversation: Conversation) -> dict:
     """After a choice the conversation may have gone on in a letter, and a letter
-    may have come back to its conversation: AP gets what is shown now."""
-    return conversation.active().view()
+    may have come back to its conversation: AP gets what is shown now. A letter
+    started in WIADOMOŚCI goes back there when it ends (ablelab-plany #174)."""
+    shown = conversation.active()
+    end = shown.mail_end() if hasattr(shown, "mail_end") else None
+    if end is not None:
+        app.state.kompan.mailbox.letter_ended(end)
+        return _mailbox_view()
+    return shown.view()
 
 
 class Answer(BaseModel):
@@ -232,15 +238,14 @@ def _working(kompan) -> dict:
 def _mail_entry(kompan) -> dict:
     new = kompan.correspondence.new()
     names = list(dict.fromkeys(writer(m) for m in new))
-    waiting = len(kompan.correspondence.waiting())
     news = entry_news(kompan.correspondence, new) if names else ""
     if not news:
         # Nothing new, but something put off for later: a reminder (PÓŹNIEJ changes nothing then)
         postponed = kompan.correspondence.postponed()
         if postponed:
             news = postponed_news(list(dict.fromkeys(writer(m) for m in postponed)), len(postponed))
-    button = ((f"{MAIL_BUTTON} ({waiting})" if waiting else MAIL_BUTTON)
-              if kompan.correspondence.people_list() else "")
+    # Only never opened ones: read and not answered are not "nieprzeczytane" (#185)
+    button = mail_button(len(new)) if kompan.correspondence.people_list() else ""
     kompan.record_texts([news, button])
     return {"poczta_ogloszenie": {"text": news, "audio": audio_of(kompan.narrator, news, AUDIO_URL)} if news else None,
             "poczta_przycisk": {"text": button, "audio": audio_of(kompan.narrator, button, AUDIO_URL)}
@@ -333,7 +338,7 @@ def start(body: Start | None = None) -> dict:
 
 @app.get("/v1/kompan/rozmowy/{cid}")
 def state(cid: str) -> dict:
-    return _conversation(cid).view()
+    return _view(_conversation(cid))
 
 
 @app.post("/v1/kompan/rozmowy/{cid}/odpowiedz")
@@ -381,8 +386,8 @@ def _mailbox_view() -> dict:
     mailbox = kompan.mailbox
     kompan.record_texts(mailbox.texts())  # short labels; a message's parts are recorded when it came
     view = mailbox.view()
-    if view["status"] == ROZMOWA:  # ODPOWIEDZ, NAPISZ DALEJ: a letter (the skill Listy)
-        return kompan.session(view["rozmowa"]).view()
+    if view["status"] == ROZMOWA:  # ODPOWIEDZ, NAPISZ DALEJ, NAPISZ LIST: a letter (the skill Listy)
+        return _view(kompan.session(view["rozmowa"]))
     audio = lambda text: audio_of(kompan.narrator, text, AUDIO_URL)  # noqa: E731
     if view["status"] != POCZTA:
         return {**view, "audio": audio(view.get("tekst", ""))}
