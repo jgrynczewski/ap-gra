@@ -28,7 +28,8 @@ from ..rozmowa import (ANYONE_ELSE, EVERYBODY, LETTER_GO_ON, LETTER_LATER, LETTE
                        MORE_PEOPLE, NEXT, NO_SKILL, PEOPLE_OPTIONS, SUMMARY_ANSWERS,
                        NO, ONLY, PRZEKAZ, PYTANIE, SCHEMA, THATS_ALL, WHO_REPLY, WRITE_LETTER, YES, BLAD,
                        LIMIT, MYSLI,
-                       Conversation, ConversationError, _write_json, paged, problems, stamp)
+                       Conversation, ConversationError, _write_json, for_line, paged, problems, stamp,
+                       to_people)
 from .base import Work
 from .outputs import SEND
 from .settings import SkillSettings
@@ -56,7 +57,6 @@ NOTHING_ELSE = {"zapamietaj": [], "pora_na_przeglad": False, "nieaktualne": [], 
 SETUP = "listy_etap"  # AP gets "przekaz": no fixed buttons, no WRÓĆ
 END = "koniec"  # the letter went, was dropped or put away: AP goes back to the entry screen
 WHO_ASK = "Do kogo piszemy list?"
-WHO_TOLD = "Do: {}."
 IS_IT_RIGHT = "Zgadza się?"
 SOMEONE_ELSE = "Ktoś inny"
 WHAT_ASK = "Jaka to sprawa?"
@@ -78,7 +78,7 @@ GIVE_UP = "Nie piszę teraz listu"  # the first "Do kogo?": not "Nikomu", a lett
 NO_PEOPLE = "Teraz nie da się napisać listu: nie ma nikogo na liście albo poczta Kompana nie działa."
 NOT_SENT_END = "List nie został wysłany."
 PUT_AWAY_END = "List odłożony. Wróci przy następnym pisaniu listu."
-DRAFT_ASK = "Czeka odłożony list do: {names}, „{title}”. Piszemy go dalej?"
+DRAFT_ASK = "Czeka odłożony list {to}, „{title}”. Piszemy go dalej?"
 # What the conversation the letter came from hears, coming back (the user chose it there)
 NOT_SENT_INFO = " (List nie został wysłany.)"
 PUT_AWAY_INFO = " (List odłożony na później: wróci przy następnym pisaniu listu.)"
@@ -234,17 +234,16 @@ class LetterSession(Conversation):
     def _setup_screen(self) -> tuple[str, list[str]]:
         setup = self.setup
         stage = setup["stage"]
-        names = ", ".join(setup["people"])
         if stage == "draft":
             draft = self.letters.get(setup["draft"])
             title = draft.title() if draft else ""
-            return (DRAFT_ASK.format(names=", ".join(draft.setup["people"]) if draft else "", title=title),
+            return (DRAFT_ASK.format(to=to_people(draft.setup["people"] if draft else []), title=title),
                     [LETTER_GO_ON, NEW_LETTER])
         if stage == "who_confirm":
             everybody = self._reply_people()
             if self.reply_to and len(everybody) > 1:
                 return WHO_REPLY, [*self._who_options(everybody, set()), SOMEONE_ELSE]
-            return f"{WHO_TOLD.format(names)}\n\n{IS_IT_RIGHT}", [YES, SOMEONE_ELSE]
+            return f"{for_line(setup['people'])}\n\n{IS_IT_RIGHT}", [YES, SOMEONE_ELSE]
         if stage in ("who", "who_more"):
             rest = [n for n in setup["candidates"] if n not in setup["people"]]
             if stage == "who":

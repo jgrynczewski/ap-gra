@@ -245,7 +245,9 @@ PEOPLE_OPTIONS = 7
 ANYONE_ELSE = "Komuś jeszcze?"
 SEND, FIX, DONT_SEND = "Wyślij", "Popraw", "Nie wysyłaj"
 # The first sentence read aloud: who the message goes to, so it can still be stopped
-FOR = "Do: {}."
+# More than MANY_PEOPLE: the number says it is many (ablelab-plany #181)
+TO_PEOPLE, TO_MANY_PEOPLE = "do: {}", "do {} osób: {}"
+MANY_PEOPLE = 2
 SEND_ASK = "Wysłać?"
 FIX_MESSAGE = ("Popraw wiadomość. Dopytaj, co w niej zmienić, a potem zaproponuj ją jeszcze raz "
                "w polu przekaz; odbiorcy zostają ci sami: {}.")
@@ -735,8 +737,20 @@ def site(url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
+def to_people(names: list[str]) -> str:
+    """"do: Mama, Jurek" - with the number from 3 people on, every name still
+    read: "do 3 osób: Jurek, Tata, Mama" (the user hears who it goes to)."""
+    listed = ", ".join(names)
+    return TO_MANY_PEOPLE.format(len(names), listed) if len(names) > MANY_PEOPLE else TO_PEOPLE.format(listed)
+
+
+def for_line(names: list[str]) -> str:
+    """The first line of a message: "Do: Mama." or "Do 3 osób: Jurek, Tata, Mama."."""
+    return f"D{to_people(names)[1:]}."
+
+
 def message_text(names: list[str], text: str) -> str:
-    return f"{FOR.format(', '.join(names))}\n\n{text}\n\n{SEND_ASK}"
+    return f"{for_line(names)}\n\n{text}\n\n{SEND_ASK}"
 
 
 def sender_notes(message: dict) -> str:
@@ -1885,7 +1899,7 @@ class Conversation:
         if mail_lines(whole) <= POEM_LINES:
             return [whole]
         # A long letter: "Do: ..." above its beginning, "Wysłać?" under its end
-        head = FOR.format(", ".join(flow["odbiorcy"]))
+        head = for_line(flow["odbiorcy"])
         screens = parts(self._letter(flow, " "), POEM_LINES, first=POEM_LINES - mail_lines(head) - PARAGRAPH_GAP)
         screens[0] = f"{head}\n\n{screens[0]}"
         last = f"{screens[-1]}\n\n{SEND_ASK}"
