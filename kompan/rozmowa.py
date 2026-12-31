@@ -810,7 +810,7 @@ class Kompan:
         # Incoming mail (stage 5): fetch(handle) reads the mailbox; None - no mailbox
         self.correspondence = Correspondence(data, self.people, Log(data / "poczta.jsonl"),
                                              own=self.outbox.sender)
-        self.mailbox = Mailbox(self.correspondence, self.reply)
+        self.mailbox = Mailbox(self.correspondence, self.reply, self.write_letter)
         self.checker = Checker(fetch, self.correspondence, self.record_message) if fetch else None
         self.poems = Poems(data)
         # Skills and outputs (docs/kompan.md -> Umiejętności)
@@ -1164,8 +1164,12 @@ class Kompan:
     def reply(self, message: dict):
         """ODPOWIEDZ / NAPISZ DALEJ in WIADOMOŚCI: a letter (the skill Listy) answering
         the message; at a bounce (POPROŚ KOGOŚ O PRZEKAZANIE) a new letter asking
-        someone chosen to pass it on."""
-        return self.letters.start(letter_context(message))
+        someone chosen to pass it on. It comes back to WIADOMOŚCI at the end."""
+        return self.letters.start(letter_context(message), to_mail=True)
+
+    def write_letter(self):
+        """NAPISZ LIST in WIADOMOŚCI: a new letter (or the one put away), back there at the end."""
+        return self.letters.start(to_mail=True)
 
     # --- the summary ------------------------------------------------------
 

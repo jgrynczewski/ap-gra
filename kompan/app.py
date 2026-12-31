@@ -179,8 +179,14 @@ def _conversation(cid: str) -> Conversation:
 
 def _view(conversation: Conversation) -> dict:
     """After a choice the conversation may have gone on in a letter, and a letter
-    may have come back to its conversation: AP gets what is shown now."""
-    return conversation.active().view()
+    may have come back to its conversation: AP gets what is shown now. A letter
+    started in WIADOMOŚCI goes back there when it ends (ablelab-plany #174)."""
+    shown = conversation.active()
+    end = shown.mail_end() if hasattr(shown, "mail_end") else None
+    if end is not None:
+        app.state.kompan.mailbox.letter_ended(end)
+        return _mailbox_view()
+    return shown.view()
 
 
 class Answer(BaseModel):
@@ -333,7 +339,7 @@ def start(body: Start | None = None) -> dict:
 
 @app.get("/v1/kompan/rozmowy/{cid}")
 def state(cid: str) -> dict:
-    return _conversation(cid).view()
+    return _view(_conversation(cid))
 
 
 @app.post("/v1/kompan/rozmowy/{cid}/odpowiedz")
@@ -381,8 +387,8 @@ def _mailbox_view() -> dict:
     mailbox = kompan.mailbox
     kompan.record_texts(mailbox.texts())  # short labels; a message's parts are recorded when it came
     view = mailbox.view()
-    if view["status"] == ROZMOWA:  # ODPOWIEDZ, NAPISZ DALEJ: a letter (the skill Listy)
-        return kompan.session(view["rozmowa"]).view()
+    if view["status"] == ROZMOWA:  # ODPOWIEDZ, NAPISZ DALEJ, NAPISZ LIST: a letter (the skill Listy)
+        return _view(kompan.session(view["rozmowa"]))
     audio = lambda text: audio_of(kompan.narrator, text, AUDIO_URL)  # noqa: E731
     if view["status"] != POCZTA:
         return {**view, "audio": audio(view.get("tekst", ""))}

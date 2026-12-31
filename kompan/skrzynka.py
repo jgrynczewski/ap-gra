@@ -7,7 +7,9 @@ text and buttons and sends back the number of the chosen one.
   for a new message (ODPOWIEDZ, PRZECZYTAJ JESZCZE RAZ, PÓŹNIEJ, NIE
   ODPOWIADAM) or for browsing (Wcześniejsza, ODPISZ Z KOMPANEM, ...).
 - Mailbox: WIADOMOŚCI - the new ones one after another, or the list person ->
-  topics -> messages. WRÓĆ goes one level up.
+  topics -> messages. WRÓĆ goes one level up. First on the list of people:
+  Napisz list (the skill Listy); a letter started here (also a reply) comes
+  back to that list when it ends (ablelab-plany #174).
 - A conversation of many people (ablelab-plany #89): its own entry in the
   list, read in order from the oldest unread message, a name before each,
   before it what was written before the user was added (from the quotes).
@@ -33,6 +35,7 @@ REPLY, AGAIN, LATER, NO_REPLY = "Odpowiedz", "Przeczytaj jeszcze raz", "Późnie
 EARLIER, WRITE, ENOUGH = "Wcześniejsza", "Odpisz z Kompanem", "Wystarczy"
 MORE_PEOPLE, MORE_TOPICS = "Inne osoby", "Inne tematy"
 PEOPLE_TEXT = "Wiadomości. Od kogo?"
+LETTER_BUTTON = "Napisz list"  # a new letter; the same text (and recording) as on the entry screen
 TOPICS_TEXT = "Tematy: {}."
 NOTHING = "Nie masz jeszcze żadnych wiadomości."
 ALL_READ = "To wszystkie nowe wiadomości."
@@ -48,7 +51,10 @@ FORWARD = "Poproś kogoś o przekazanie"
 BOUNCE_TEXT = " Ta wiadomość: „{1}”"
 NOT_DELIVERED = " Nie doszła: {}"
 READ = "Przeczytaj"
-MAX_OPTIONS = 4
+# Lists of people and topics (not generated anew each time): as many as AP shows
+# on one screen (Assistive-Prototypes modules/kompan.py MAX_OPTIONS), with the
+# fixed buttons. The 4-option limit is for AI answers, not for such lists.
+LIST_OPTIONS = 7
 # Recordings in a mail (zalaczniki.py): one screen each, then the usual end of the message
 NEXT_RECORDING, LISTEN_AGAIN = "Następne nagranie", "Posłuchaj jeszcze raz"
 RECORDINGS_END = "To wszystkie nagrania od: {}."
@@ -247,15 +253,17 @@ def thread_pages(topic: str, names: list[str], messages: list[dict], history: li
     return screens
 
 
-def page_of(items: list[str], page: int, last: list[str], more: str) -> list[str]:
-    """Options with paging: everything if it fits, else 2 per page + "more"."""
-    room = MAX_OPTIONS - len(last)
+def page_of(items: list[str], page: int, last: list[str], more: str, first: list[str] | None = None) -> list[str]:
+    """Options with paging: everything if it fits, else as many as fit + "more";
+    first - before them on every page."""
+    first = first or []
+    room = LIST_OPTIONS - len(last) - len(first)
     if len(items) <= room:
-        return items + last
+        return first + items + last
     per = room - 1
     count = -(-len(items) // per)
     start = page % count * per
-    return items[start:start + per] + [more] + last
+    return first + items[start:start + per] + [more] + last
 
 
 class Reader:
@@ -339,9 +347,10 @@ class Mailbox:
     """WIADOMOŚCI in AP. One at a time (one user); kept in memory - AP starts
     it again after a restart."""
 
-    def __init__(self, correspondence: Correspondence, reply):
+    def __init__(self, correspondence: Correspondence, reply, write=None):
         self.correspondence = correspondence
         self.reply = reply  # reply(message) -> a new conversation answering it
+        self.write = write  # write() -> a new letter (Napisz list); None - no such button
         self._lock = threading.RLock()
         self.state: dict = {}
         self.reader: Reader | None = None
@@ -360,8 +369,17 @@ class Mailbox:
                 self._open_queue()
             else:
                 self.state = {"ekran": "osoby", "strona": 0}
-                if not self.correspondence.people_list():
+                if not self.correspondence.people_list() and self.write is None:
                     self.result = {"status": KONIEC, "tekst": NOTHING}
+            return self.view()
+
+    def letter_ended(self, text: str) -> dict:
+        """A letter started here ended (sent, not written, put away): its last
+        text with Dalej ("" - none), then the list of people."""
+        with self._lock:
+            self.result = {}
+            self.reader = None
+            self.state = {"ekran": "po_liscie", "info": text} if text else {"ekran": "osoby", "strona": 0}
             return self.view()
 
     def later_all(self) -> None:
@@ -396,11 +414,14 @@ class Mailbox:
         screen = self.state["ekran"]
         if screen in ("kolejka", "wiadomosc"):
             return self.reader.screen()
-        if screen == "info":
+        if screen in ("info", "po_liscie"):
             return self.state["info"], [NEXT]
         if screen == "osoby":
             labels = [self._person_label(e) for e in self._people()]
-            return PEOPLE_TEXT, page_of(labels, self.state["strona"], [ENOUGH], MORE_PEOPLE)
+            first = [LETTER_BUTTON] if self.write is not None else []
+            # Nobody yet (only Napisz list): said so instead of the question
+            return (PEOPLE_TEXT if labels else NOTHING,
+                    page_of(labels, self.state["strona"], [ENOUGH], MORE_PEOPLE, first))
         labels = [self._topic_label(e) for e in self.correspondence.topics(self.state["osoba"])]
         return TOPICS_TEXT.format(self.state["osoba"]), page_of(labels, self.state["strona"], [ENOUGH],
                                                                  MORE_TOPICS)
@@ -442,8 +463,12 @@ class Mailbox:
             elif screen == "info":
                 self.state["ekran"] = "kolejka"
                 self._open_queue()
+            elif screen == "po_liscie":
+                self.state = {"ekran": "osoby", "strona": 0}
             elif chosen in (MORE_PEOPLE, MORE_TOPICS):
                 self.state["strona"] += 1
+            elif screen == "osoby" and chosen == LETTER_BUTTON and self.write is not None:
+                self.result = {"status": ROZMOWA, "rozmowa": self.write().id}
             elif screen == "osoby":
                 entry = {self._person_label(e): e for e in self._people()}.get(chosen)
                 if entry and entry.get("temat_id"):  # a conversation of many people

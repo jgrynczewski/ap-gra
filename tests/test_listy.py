@@ -22,7 +22,8 @@ from kompan.rozmowa import (DONT_SEND, FIX, FIXED, INNE_PROPOZYCJE, LETTER_ASK, 
 from kompan.rozmowa import PROMPT as CONVERSATION_PROMPT  # noqa: E402
 from kompan.skills.letters import (DESCRIPTION, GIVE_UP, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, TAKEN_OVER_INFO,  # noqa: E402
                                    LetterSession)  # noqa: E402
-from kompan.skrzynka import WRITE  # noqa: E402
+from kompan.skrzynka import (ENOUGH, LETTER_BUTTON, MORE_PEOPLE, NEXT as MAIL_NEXT, NOTHING, PEOPLE_TEXT,  # noqa: E402
+                             POCZTA, REPLY, WRITE, page_of)
 from kompan.skills.letters import (DRAFT_ASK, END, GREETING_END, INVITATION, NOT_FINISHED, NOT_SHOWN_AFTER_YES, NOT_SUMMED_UP, IS_IT_RIGHT, LETTERS,  # noqa: E402
                                    NEW_LETTER, NEW_TOPIC, NO_PEOPLE, NOT_SENT_END, OPEN_TOPIC, OTHER, OTHER_TOPIC, PROMPT,
                                    PUT_AWAY_END, QUESTION, SETTLED_TOPIC, SOMEONE_ELSE, TOPICS, WHAT_ASK, WHO_ASK)
@@ -630,7 +631,7 @@ class FromConversationTest(unittest.TestCase):
         mama = {"imie": "Mama", "email": "mama@example.com"}
         kompan.correspondence.sent(mama, "Sobota", "Przyjedziesz w sobotę?", "<ours@kompan>", "Sobota")
         kompan.mailbox.start("lista")
-        view = kompan.mailbox.answer(1)  # Mama - one topic: straight to it
+        view = kompan.mailbox.answer(2)  # Mama - one topic: straight to it
         self.assertIn(WRITE, view["opcje"])
         kompan.mailbox.answer(view["opcje"].index(WRITE) + 1)
         session = kompan.session(kompan.mailbox.view()["rozmowa"])
@@ -746,6 +747,118 @@ class PagedTest(unittest.TestCase):
         self.assertEqual(set(first[:-1]) | set(second[:-1]), set(names))
         self.assertEqual(paged(names, 0, THATS_ALL)[-2:], [MORE_PEOPLE, THATS_ALL])
 
+
+
+@unittest.skipIf(TestClient is None, "no fastapi")
+class FromMailboxTest(unittest.TestCase):
+    """NAPISZ LIST first in WIADOMOŚCI; a letter started there comes back there (ablelab-plany #174)."""
+
+    def setUp(self):
+        self.old = app.state.kompan
+        self.api = TestClient(app)
+
+    def tearDown(self):
+        app.state.kompan = self.old
+
+    def use(self, *answers):
+        kompan, client, mailbox = setup(*answers)
+        app.state.kompan = kompan
+        return kompan, client, mailbox
+
+    def pick(self, view, text):
+        """Choose the button with this text, in the mailbox or in the letter."""
+        number = next(o["numer"] for o in view["opcje"] + view["stale"] if o["tekst"] == text)
+        if view["status"] == POCZTA:
+            return self.api.post("/v1/kompan/poczta/odpowiedz", json={"opcja": number}).json()
+        return self.api.post(f"/v1/kompan/rozmowy/{view['id']}/odpowiedz", json={"opcja": number}).json()
+
+    def people_screen(self, view):
+        self.assertEqual((view["status"], view["id"]), (POCZTA, "poczta"))
+        return texts(view["opcje"])
+
+    def test_napisz_list_first_and_back_after_giving_up(self):
+        kompan, _, _ = self.use()
+        kompan.correspondence.receive(mail())
+        view = self.api.post("/v1/kompan/poczta/start", json={"tryb": "lista"}).json()
+        self.assertEqual(self.people_screen(view), [LETTER_BUTTON, "Mama (nowa)", ENOUGH])
+        view = self.pick(view, LETTER_BUTTON)
+        self.assertEqual((view["status"], view["tekst"]), (PRZEKAZ, WHO_ASK))
+        session = kompan.letters.get(view["id"])
+        view = self.pick(view, GIVE_UP)
+        # The end of the letter, then the people again
+        self.assertEqual((view["tekst"], self.people_screen(view)), (NOT_SENT_END, [MAIL_NEXT]))
+        self.assertFalse(view["mozna_wrocic"])
+        view = self.pick(view, MAIL_NEXT)
+        self.assertEqual((view["tekst"], self.people_screen(view)), (PEOPLE_TEXT, [LETTER_BUTTON, "Mama (nowa)", ENOUGH]))
+        # Once: asked again, the letter is just closed
+        self.assertEqual(self.api.get(f"/v1/kompan/rozmowy/{session.id}").json()["status"], END)
+
+    def test_a_sent_letter_goes_straight_to_the_people(self):
+        kompan, _, mailbox = self.use(DETAILS, SUMMED_UP, MORE, LETTER)
+        view = self.api.post("/v1/kompan/poczta/start", json={"tryb": "lista"}).json()
+        self.assertEqual(view["tekst"], NOTHING)  # nobody yet: Napisz list is still there
+        self.assertEqual(self.people_screen(view), [LETTER_BUTTON, ENOUGH])
+        for text in (LETTER_BUTTON, "Mama", THATS_ALL, INVITATION, "W niedzielę na obiad", YES, SHOW, SEND):
+            view = self.pick(view, text)
+        self.assertEqual(mailbox.mails[0][0], "mama@example.com")
+        view = self.pick(view, NEXT)  # Dalej after "Wiadomość wysłana do: Mama." - no second end screen
+        self.assertEqual((view["tekst"], self.people_screen(view)), (PEOPLE_TEXT, [LETTER_BUTTON, "Mama", ENOUGH]))
+
+    def test_a_reply_put_away_comes_back_too(self):
+        kompan, _, _ = self.use(said("Co odpowiesz?", "Przyjdę", "Nie przyjdę", letter=True))
+        kompan.correspondence.receive(mail())
+        view = self.api.post("/v1/kompan/poczta/start", json={"tryb": "nowe"}).json()
+        for text in (REPLY, YES, ZMIEN_TEMAT, LETTER_LATER):
+            view = self.pick(view, text)
+        self.assertEqual((view["tekst"], self.people_screen(view)), (PUT_AWAY_END, [MAIL_NEXT]))
+        view = self.pick(view, MAIL_NEXT)
+        self.assertEqual(self.people_screen(view)[0], LETTER_BUTTON)
+
+    def test_a_letter_put_away_ends_where_it_is_written_on(self):
+        kompan, _, _ = self.use(DETAILS)
+        view = self.api.post("/v1/kompan/poczta/start", json={"tryb": "lista"}).json()
+        for text in (LETTER_BUTTON, "Mama", THATS_ALL, INVITATION):
+            view = self.pick(view, text)
+        letter = kompan.letters.get(view["id"])
+        self.api.post(f"/v1/kompan/rozmowy/{letter.id}/wyjscie")  # ZAKOŃCZ: put away
+        # Written on from the entry screen (NAPISZ LIST): ends there, as before
+        start = kompan.letters.start()
+        choose(start, LETTER_GO_ON)
+        view = self.pick(letter.view(), ZMIEN_TEMAT)
+        view = self.pick(view, LETTER_LATER)
+        self.assertEqual((view["status"], view["tekst"]), (END, PUT_AWAY_END))
+        # And the other way round: put away at the entry, written on from WIADOMOŚCI - back there
+        view = self.api.post("/v1/kompan/poczta/start", json={"tryb": "lista"}).json()
+        view = self.pick(view, LETTER_BUTTON)
+        view = self.pick(view, LETTER_GO_ON)
+        self.assertEqual(view["id"], letter.id)
+        view = self.pick(view, ZMIEN_TEMAT)
+        view = self.pick(view, LETTER_LATER)
+        self.assertEqual((view["tekst"], self.people_screen(view)), (PUT_AWAY_END, [MAIL_NEXT]))
+
+    def test_wroc_do_rozmowy_ends_at_the_entry(self):
+        kompan, _, _ = self.use(DETAILS)
+        view = self.api.post("/v1/kompan/poczta/start", json={"tryb": "lista"}).json()
+        for text in (LETTER_BUTTON, "Mama", THATS_ALL, INVITATION):
+            view = self.pick(view, text)
+        letter = kompan.letters.get(view["id"])
+        self.api.post(f"/v1/kompan/rozmowy/{letter.id}/wyjscie")
+        view = self.api.post(f"/v1/kompan/rozmowy/{letter.id}/powrot").json()  # WRÓĆ DO ROZMOWY
+        view = self.pick(view, ZMIEN_TEMAT)
+        view = self.pick(view, LETTER_LATER)
+        self.assertEqual((view["status"], view["tekst"]), (END, PUT_AWAY_END))
+
+    def test_paging_counts_napisz_list(self):
+        self.assertEqual(page_of(["A", "B"], 0, [ENOUGH], MORE_PEOPLE, [LETTER_BUTTON]),
+                         [LETTER_BUTTON, "A", "B", ENOUGH])
+        # 7 on a screen: Napisz list + 5 people + Wystarczy; more - 4 people + Inne osoby
+        names = ["A", "B", "C", "D", "E", "F"]
+        pages = [page_of(names, page, [ENOUGH], MORE_PEOPLE, [LETTER_BUTTON]) for page in range(3)]
+        self.assertEqual(pages, [[LETTER_BUTTON, "A", "B", "C", "D", MORE_PEOPLE, ENOUGH],
+                                 [LETTER_BUTTON, "E", "F", MORE_PEOPLE, ENOUGH],
+                                 [LETTER_BUTTON, "A", "B", "C", "D", MORE_PEOPLE, ENOUGH]])
+        self.assertEqual(page_of(names[:5], 0, [ENOUGH], MORE_PEOPLE, [LETTER_BUTTON]),
+                         [LETTER_BUTTON, *names[:5], ENOUGH])
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,10 +21,11 @@ from kompan.rozmowa import (CZYTANIE, LETTER_LATER, NEXT as GO_ON, PRZEKAZ, PYTA
                             THATS_ALL, YES, ZMIEN_TEMAT, asks_for_mail, mail_refusal)
 from kompan.skills.letters import (END, LETTER_GO_ON, NEW_LETTER, QUESTION, REQUEST,  # noqa: E402
                                    SOMEONE_ELSE, WHO_ASK, LetterSession)
-from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, FORWARD, KONIEC, LATER, LISTEN_AGAIN,  # noqa: E402
-                             NEXT, NEXT_RECORDING, NO_REPLY,
+from kompan.skrzynka import (AGAIN, ALL_READ, EARLIER, ENOUGH, FORWARD, KONIEC, LATER, LETTER_BUTTON,  # noqa: E402
+                             LISTEN_AGAIN, NEXT, NEXT_RECORDING, NO_REPLY, NOTHING,
                              POCZTA, REPLY, ROZMOWA, WRITE, announcement, entry_news, names_short, pages,
                              postponed_news, reminder)
+from kompan.skrzynka import Mailbox as Mailbox_  # noqa: E402  (Mailbox: the fake one, from test_kompan)
 from kompan.poczta import names_and  # noqa: E402
 from test_kompan import Mailbox, make, said, texts  # noqa: E402
 
@@ -727,11 +728,11 @@ class GroupTest(unittest.TestCase):
         kompan, _, _ = self.thread()
         box = kompan.mailbox
         box.start("lista")
-        view = box.answer(1)  # Tomek, Mama i Ania (nowa)
+        view = box.answer(2)  # Tomek, Mama i Ania (nowa)
         self.assertIn("Zanim Cię dołączono:", view["tekst"])
         _, view = self.read_all(view, box)
         self.assertEqual(view["opcje"], [WRITE, AGAIN, ENOUGH])
-        self.assertEqual(box.back()["opcje"][0], "Tomek, Mama i Ania (nowa)")  # waits for an answer
+        self.assertEqual(box.back()["opcje"][1], "Tomek, Mama i Ania (nowa)")  # waits for an answer
 
     def test_reply_goes_to_everybody_in_it(self):
         kompan, tomek, mama = self.thread()
@@ -913,7 +914,7 @@ class MailboxTest(unittest.TestCase):
         self.assertIn("nie da się na nią odpowiedzieć", view["tekst"])
         self.assertEqual(view["opcje"], [AGAIN, LATER, NO_REPLY])
         view = box.start("lista")
-        view = box.answer(1)  # Google Alerts - one topic, straight to it
+        view = box.answer(2)  # Google Alerts - one topic, straight to it
         self.assertEqual(view["opcje"], [AGAIN, ENOUGH])
 
     def test_new_ones_one_after_another(self):
@@ -937,7 +938,7 @@ class MailboxTest(unittest.TestCase):
         self.assertEqual(states, {"Mama": WAITING, "Jurek": CLOSED})
         # Nothing is lost: Jurek is still in the list
         view = box.start("lista")
-        self.assertEqual(view["opcje"], ["Mama (nowa)", "Jurek", ENOUGH])
+        self.assertEqual(view["opcje"], [LETTER_BUTTON, "Mama (nowa)", "Jurek", ENOUGH])
 
     def test_long_message_in_parts(self):
         kompan, _, _ = setup()
@@ -958,7 +959,7 @@ class MailboxTest(unittest.TestCase):
         kompan.correspondence.receive(mail(subject="Wakacje", body="Gdzie jedziemy?"))
         box = kompan.mailbox
         box.start("lista")
-        view = box.answer(1)  # Mama
+        view = box.answer(2)  # Mama
         self.assertEqual(view["tekst"], "Tematy: Mama.")
         self.assertEqual(sorted(view["opcje"][:2]), ["Obiad (nowa)", "Wakacje (nowa)"])
         view = box.answer(view["opcje"].index("Obiad (nowa)") + 1)
@@ -971,18 +972,21 @@ class MailboxTest(unittest.TestCase):
         view = box.back()
         self.assertEqual(view["tekst"], "Tematy: Mama.")
         view = box.back()
-        self.assertEqual(view["opcje"][0], "Mama (nowa)")
+        self.assertEqual(view["opcje"][1], "Mama (nowa)")
         self.assertFalse(view["mozna_wrocic"])
 
     def test_one_topic_goes_straight_to_it(self):
         kompan, _, _ = setup()
         kompan.correspondence.receive(mail())
         kompan.mailbox.start("lista")
-        self.assertIn("Przyjdziesz", kompan.mailbox.answer(1)["tekst"])
+        self.assertIn("Przyjdziesz", kompan.mailbox.answer(2)["tekst"])
 
     def test_nothing_yet(self):
         kompan, _, _ = setup()
-        self.assertEqual(kompan.mailbox.start("lista")["status"], KONIEC)
+        view = kompan.mailbox.start("lista")  # Napisz list is there anyway (ablelab-plany #174)
+        self.assertEqual((view["status"], view["tekst"], view["opcje"]), (POCZTA, NOTHING, [LETTER_BUTTON, ENOUGH]))
+        without = Mailbox_(kompan.correspondence, kompan.reply)  # no Napisz list: nothing to show
+        self.assertEqual(without.start("lista")["status"], KONIEC)
 
 
 class ReplyTest(unittest.TestCase):
@@ -1811,7 +1815,7 @@ class BounceTest(unittest.TestCase):
         self.assertIn("«Szukam studenta do nauki gry na gitarze.»", first)
         # Browsing later: the same choice, no Odpisz
         box.start("lista")
-        view = box.answer(1)  # Tomek - one topic: the bounce (the newest)
+        view = box.answer(2)  # Tomek - one topic: the bounce (the newest)
         self.assertIn(FORWARD, view["opcje"])
         self.assertNotIn(WRITE, view["opcje"])
 
