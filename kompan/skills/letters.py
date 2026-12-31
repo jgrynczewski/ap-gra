@@ -402,7 +402,6 @@ class LetterSession(Conversation):
         one would have."""
         setup = self.setup
         conversation = self.kompan.get(setup["back_to"]) if setup.get("back_to") else None
-        if conversation is not None:
         # What this letter did, told before the next one starts (it may end at once, e.g.
         # nobody to write to): right however the next one ends; the earlier note replaced
         note, earlier = self._left_note(), setup.get("note", "")
