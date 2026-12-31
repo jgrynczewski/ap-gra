@@ -861,9 +861,13 @@ class FromConversationTest(unittest.TestCase):
         session = SimpleNamespace(id="S", setup={"next": "D"})
         draft = SimpleNamespace(setup={"from": "T"}, active=lambda: "D")
         session.letters = SimpleNamespace(get=lambda sid: draft if sid == "D" else None)
+        session._following = lambda: LetterSession._following(session)
         with patch.object(Conversation, "active", lambda self: self):
             self.assertIs(LetterSession.active(session), session)
+            self.assertIsNone(session._following())  # the screen follows the same rule (review of 38573de)
             draft.setup["from"] = "S"
+            self.assertEqual(LetterSession.active(session), "D")
+            del draft.setup["from"]  # a letter saved before the change: as before
             self.assertEqual(LetterSession.active(session), "D")
 
     def test_yes_after_the_message_was_closed_starts_no_letter(self):

@@ -641,14 +641,20 @@ class LetterSession(Conversation):
         requests by its id go to that one - also a choice, WRÓĆ DO ROZMOWY and the end in
         WIADOMOŚCI. Only while that one goes on from this letter (a letter put away may be
         taken up again from another)."""
+        following = self._following()
+        return following.active() if following is not None else super().active()
+
+    def _following(self) -> "LetterSession | None":
+        """The letter this one went on in, while it goes on from this one (letters saved
+        before 2026-12-31 have no "from": as before)."""
         nid = self.setup.get("next", "")
         following = self.letters.get(nid) if nid else None
-        if following is not None and following.setup.get("from") == self.id:
-            return following.active()
-        return super().active()
+        if following is not None and following.setup.get("from", self.id) == self.id:
+            return following
+        return None
 
     def view(self) -> dict:
-        following = self.letters.get(self.setup.get("next", "")) if self.setup.get("next") else None
+        following = self._following()  # the same letter AP's requests go to (active)
         if following is not None:
             return following.view()  # "Piszemy dalej": the letter put away, under its own id
         came_from = self.kompan.get(self.setup["back_to"]) if self.status == END and self.setup.get("back_to") else None
