@@ -1101,9 +1101,9 @@ class Kompan:
         with self._lock:
             conversation = Conversation(self.conversations_dir / new_id(), self)
             self._conversations[conversation.id] = conversation
-            changes, conversation.snapshot = self.state.changes()
-            conversation.send_saved_poem({"id": pid, "tytul": poem["tytul"], "tekst": poem["tekst"]},
-                                         changes_text(changes))
+            # What changed is taken when the AI starts (after the choosing): the
+            # poem sent meanwhile is known then, not told again later
+            conversation.send_saved_poem({"id": pid, "tytul": poem["tytul"], "tekst": poem["tekst"]})
         conversation.record_screen()
         return conversation
 
@@ -1657,7 +1657,7 @@ class Conversation:
             self.log.write("start")
             self._ask(before=lambda: self.kompan.fold_finished(self))
 
-    def send_saved_poem(self, poem: dict, changes: str = "") -> None:
+    def send_saved_poem(self, poem: dict) -> None:
         """WYŚLIJ KOMUŚ: who the saved poem goes to, chosen from the whole list
         without the AI (ablelab-plany#199); the AI starts after it."""
         with self._lock:
@@ -1666,12 +1666,12 @@ class Conversation:
             self.log.write("wiersz_wysylanie_start", wiersz=poem["id"])
             if not people:
                 self.sending = None
-                self.start(POEM_NO_PEOPLE_OPENING.format(tytul=poem["tytul"]), changes)
+                self.start(POEM_NO_PEOPLE_OPENING.format(tytul=poem["tytul"]), self._changes_now())
                 return
             self.message = {"etap": "kto", "pytanie": POEM_WHO_ASK, "tresc": poem["tekst"], "powitanie": "",
                             "temat": poem["tytul"], "dla": [], "dla_modelu": [], "kandydaci": people,
                             "odbiorcy": [], "strona": 0, "wiersz": True,
-                            "zapisany": True, "wstecz": [], "zmiany": changes}
+                            "zapisany": True, "wstecz": []}
             self.status = PRZEKAZ
             self._shown()
             self._save()
@@ -1686,12 +1686,17 @@ class Conversation:
     def _saved_poem_end(self, opening: str) -> str:
         """The choosing and sending of a saved poem is over: the conversation
         starts with what really happened (from the data, not from the AI)."""
-        flow = self.message
         self.message = None
         self.sending = None  # the AI does not pass anything on here any more
         self.log.write("przekaz_koniec", wynik="wiersz")
-        self.start(opening, flow.get("zmiany", ""))
+        self.start(opening, self._changes_now())
         return ""
+
+    def _changes_now(self) -> str:
+        """What changed since the last conversation, taken when the AI starts;
+        the state told is saved after its first answer (snapshot)."""
+        changes, self.snapshot = self.kompan.state.changes()
+        return changes_text(changes)
 
     def answer(self, number: int) -> None:
         self._answer(number)

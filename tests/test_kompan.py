@@ -1772,6 +1772,16 @@ class SavedPoemSendingTest(unittest.TestCase):
         self.assertIn("nie został wysłany", self.client.calls[0]["messages"][0]["content"][0]["text"])
         self.assertEqual(self.mailbox.mails, [])
 
+    def test_the_sent_poem_is_not_told_again_later(self):
+        conversation = self.sending("Kasia", answers=(A2,))
+        conversation.answer(1)  # Kasia
+        self.confirm(conversation)
+        conversation.answer(1)  # Wyślij
+        conversation.answer(1)  # Dalej: the AI starts and answers
+        self.assertEqual(len(self.client.calls), 1)
+        changes, _ = self.kompan.state.changes()
+        self.assertEqual(changes, [])  # the next conversation: nothing about the poem
+
     def test_zakoncz_after_sending_asks_no_ai(self):
         conversation = self.sending("Kasia", answers=(A2,))
         conversation.answer(1)  # Kasia
