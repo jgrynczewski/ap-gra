@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -31,6 +32,7 @@ from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX,
                             problems, review_text, stamp)
 from kompan.rozmowa import DONT_SAVE, NEXT, SAVE, ZAPIS  # noqa: E402
 from kompan.rozmowa import SUMMARY_CHARS, SUMMARY_NEAR, SUMMARY_RETRY  # noqa: E402
+from kompan import rozmowa  # noqa: E402
 from kompan.rozmowa import FROM_LIST, LIST_ASK, LIST_NO_LETTERS, LISTA, NOT_LISTED  # noqa: E402
 from kompan.poczta import mail_lines  # noqa: E402
 from kompan.wiersze import spoken_poem, stanzas, studio_export  # noqa: E402
@@ -1270,11 +1272,78 @@ class MessagesTest(unittest.TestCase):
         conversation.answer(1)  # To wszystko (first, ablelab-plany#180)
         with mock.patch("kompan.rozmowa.SEND_WAIT", 0.2):
             conversation.answer(1)  # Wyślij - the sending hangs, the result does not wait for it
-        self.assertIn("Mama jeszcze nie wyszła", conversation.view()["tekst"])
+        # Not tried yet is not a failure (ablelab-plany#182)
+        self.assertEqual(conversation.view()["tekst"], "Wysyłam jeszcze do: Mama.")
         done = threading.Event()
         threading.Thread(target=lambda: (conversation.answer(1), done.set()), daemon=True).start()
         self.assertTrue(done.wait(2), "the answer waits for the sending")
         release.set()
+
+    def test_many_people_slower_than_the_wait(self):
+        # ablelab-plany#182: mails go one after another; the ones not tried yet
+        # are "still being sent", not "did not go"
+        release = threading.Event()
+        kompan, client, mailbox, conversation = self.flow(A2, A3, A1, message=(LEKI[0], LEKI[1], PEOPLE))
+        kompan.outbox.run = lambda work: threading.Thread(target=work, daemon=True).start()
+        sent = []
+
+        def slow(to, *mail):
+            if sent:
+                release.wait(5)
+            sent.append(to)
+        kompan.outbox.send = slow
+        conversation.answer(1)  # Jurek
+        conversation.answer(2)  # Mama
+        conversation.answer(2)  # Tata
+        with mock.patch("kompan.rozmowa.SEND_WAIT", 0.3), mock.patch("kompan.rozmowa.SEND_WAIT_MAX", 0.3):
+            conversation.answer(1)  # Wyślij
+        self.assertEqual(conversation.view()["tekst"],
+                         "Wiadomość wysłana do: Jurek. Wysyłam jeszcze do: Mama, Tata.")
+        self.assertEqual([m["zgloszono"] for m in kompan.outbox.waiting()], ["", ""])
+        release.set()
+        for _ in range(50):
+            if len(sent) == 3:
+                break
+            time.sleep(0.1)
+        time.sleep(0.1)
+        conversation.answer(1)  # Dalej
+        conversation.answer(1)
+        heard = client.calls[1]["messages"][-1]["content"][0]["text"]
+        self.assertIn("(Wiadomość wysłana do: Jurek, Mama, Tata.)", heard)
+        self.assertNotIn("nie wyszła", heard)
+        conversation.answer(1)
+        # Went out without a failure: nothing "finally went" for the AI
+        self.assertNotIn("w końcu", client.calls[2]["messages"][-1]["content"][0]["text"])
+
+    def test_not_tried_then_failed_comes_as_news(self):
+        release = threading.Event()
+        kompan, client, mailbox, conversation = self.flow(A2, A3)
+        kompan.outbox.run = lambda work: threading.Thread(target=work, daemon=True).start()
+
+        def failing(*mail):
+            release.wait(5)
+            raise OSError("brak sieci")
+        kompan.outbox.send = failing
+        conversation.answer(1)  # Mama
+        conversation.answer(1)  # To wszystko
+        with mock.patch("kompan.rozmowa.SEND_WAIT", 0.2):
+            conversation.answer(1)  # Wyślij
+        self.assertEqual(conversation.view()["tekst"], "Wysyłam jeszcze do: Mama.")
+        release.set()
+        for _ in range(50):
+            if kompan.outbox.waiting()[0]["proby"]:
+                break
+            time.sleep(0.1)
+        conversation.answer(1)  # Dalej
+        conversation.answer(1)
+        heard = client.calls[1]["messages"][-1]["content"][0]["text"]
+        self.assertIn("(Wiadomość do: Mama jeszcze nie wyszła - czeka", heard)
+
+    def test_send_wait_grows_with_people(self):
+        self.assertEqual(rozmowa.send_wait(1), rozmowa.SEND_WAIT)
+        self.assertGreater(rozmowa.send_wait(3), rozmowa.send_wait(1))
+        self.assertEqual(rozmowa.send_wait(10), rozmowa.SEND_WAIT_MAX)
+        self.assertLess(rozmowa.SEND_WAIT_MAX, 10)  # AP waits 10 s for the answer
 
     def test_gmail(self):
         sent = []

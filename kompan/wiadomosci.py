@@ -302,9 +302,10 @@ class Outbox:
             time.sleep(step)
 
     def told_waiting(self, ids: list[str]) -> None:
-        """The user was told these still wait - news() says only when they go."""
+        """The user was told these failed and still wait - news() says only
+        when they go. One not tried yet is left for news() (it may fail)."""
         for message in self.get(ids):
-            if message["stan"] == WAITING and not message["zgloszono"]:
+            if message["stan"] == WAITING and message["proby"] and not message["zgloszono"]:
                 self._update(message["id"], zgloszono=TOLD_FAILURE)
 
     def news(self) -> str:

@@ -257,11 +257,23 @@ NOT_SENT_ASK = ("{}. Nic nie zostało wysłane. Twoja poprzednia wypowiedź nie 
                 "odpowiedz od nowa; nie mów, że list wyszedł.")
 # After Wyślij: a screen saying what really happened (perfective, no gender forms),
 # then Dalej. AP waits for the answer up to 10 s - the sending gets a few of them.
-SEND_WAIT = 4.0  # [s] + recording the result; AP waits 10 s
+# Mails go one after another (about 0.7 s each), so more people get a little
+# more time - capped: the rest of AP's 10 s is for recording the result.
+SEND_WAIT = 4.0  # [s] one message
+SEND_WAIT_PER_MESSAGE = 0.5  # [s] each next one
+SEND_WAIT_MAX = 6.0  # [s] + recording the result; AP waits 10 s
 SENT_TO = "Wiadomość wysłana do: {}."
+# Not tried yet (the sending takes longer than the wait) - not a failure
+SENDING = "Wysyłam jeszcze do: {}."
 NOT_YET = "Wiadomość do: {} jeszcze nie wyszła. Czeka - spróbuję wysłać ją ponownie za kilka minut."
 SENT_INFO = " (Wiadomość wysłana do: {}.)"
+SENDING_INFO = " (Wiadomość do: {} jeszcze się wysyła.)"
 NOT_YET_INFO = " (Wiadomość do: {} jeszcze nie wyszła - czeka, system sam spróbuje znowu.)"
+
+
+def send_wait(messages: int) -> float:
+    """How long the screen after Wyślij waits for the sending of `messages` mails."""
+    return min(SEND_WAIT_MAX, SEND_WAIT + SEND_WAIT_PER_MESSAGE * max(0, messages - 1))
 
 # A message from someone during a conversation
 YES = "Tak"
@@ -1704,7 +1716,7 @@ class Conversation:
                 sending = self.message["wiadomosci"] if self.message and self.message["etap"] == "wynik" else []
         if sending:
             # Wyślij: a moment for the sending (outside the lock), then say how it went
-            self.kompan.outbox.wait_tried(sending, SEND_WAIT)
+            self.kompan.outbox.wait_tried(sending, send_wait(len(sending)))
             with self._lock:
                 record = self.message["tekst"] = self._send_result(self.message)
                 self.log.write("wysylka_wynik", tekst=record)
@@ -1936,8 +1948,9 @@ class Conversation:
         """Returns a text to record before it is shown ("" - none)."""
         flow = self.message
         if flow["etap"] == "wynik":  # Dalej after the result of the sending
-            sent, waiting = self._send_state(flow)
+            sent, sending, waiting = self._send_state(flow)
             info = (SENT_INFO.format(", ".join(sent)) if sent else "") + \
+                (SENDING_INFO.format(", ".join(sending)) if sending else "") + \
                 (NOT_YET_INFO.format(", ".join(waiting)) if waiting else "")
             return self._message_end(info, "wyslij")
         if flow["etap"] == "potwierdz" and chosen == NEXT:  # the next part of a poem
@@ -2035,18 +2048,23 @@ class Conversation:
                                        message["temat"])
         return queued
 
-    def _send_state(self, flow: dict) -> tuple[list[str], list[str]]:
-        """Who the message already went to, who it still waits for."""
+    def _send_state(self, flow: dict) -> tuple[list[str], list[str], list[str]]:
+        """Who the message already went to, who it is still being sent to (not
+        tried yet), who it waits for after a failed try."""
         messages = self.kompan.outbox.get(flow["wiadomosci"])
         sent = [m["do"] for m in messages if m["stan"] == SENT]
-        return sent, [m["do"] for m in messages if m["stan"] != SENT]
+        sending = [m["do"] for m in messages if m["stan"] != SENT and not m["proby"]]
+        return sent, sending, [m["do"] for m in messages if m["stan"] != SENT and m["proby"]]
 
     def _send_result(self, flow: dict) -> str:
-        """The screen after Wyślij. A message still waiting counts as told, so
-        the AI hears later only that it finally went (Outbox.news)."""
-        sent, waiting = self._send_state(flow)
+        """The screen after Wyślij. A message that failed counts as told, so
+        the AI hears later only that it finally went (Outbox.news); one not
+        tried yet is not told - a failure later comes as news."""
+        sent, sending, waiting = self._send_state(flow)
         self.kompan.outbox.told_waiting(flow["wiadomosci"])
         parts = [SENT_TO.format(", ".join(sent))] if sent else []
+        if sending:
+            parts.append(SENDING.format(", ".join(sending)))
         if waiting:
             parts.append(NOT_YET.format(", ".join(waiting)))
         return " ".join(parts) or "Nic nie zostało wysłane."
