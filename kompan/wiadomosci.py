@@ -45,8 +45,9 @@ RETRY = 300  # [s] how often waiting messages are sent again
 SMTP_HOST, SMTP_PORT, SMTP_TIMEOUT = "smtp.gmail.com", 465, 30
 
 WAITING, SENT = "czeka", "wyslana"  # a message's state
-# What the conversation was told about a message: nothing, its failure
+# What the conversation was told about a message: nothing, its failure, still sending
 TOLD_FAILURE = "blad"
+TOLD_SENDING = "wysyla"  # the AI heard it is still being sent
 
 SUPPORT_ADDRESS = "ablelab.contact@gmail.com"
 SUPPORT = {"imie": "Pomoc AbleLab", "kto": "pomoc techniczna AbleLab", "wiadomosci": True,
@@ -301,28 +302,52 @@ class Outbox:
                 return
             time.sleep(step)
 
-    def told_waiting(self, ids: list[str]) -> None:
-        """The user was told these failed and still wait - news() says only
-        when they go. One not tried yet is left for news() (it may fail)."""
-        for message in self.get(ids):
-            if message["stan"] == WAITING and message["proby"] and not message["zgloszono"]:
-                self._update(message["id"], zgloszono=TOLD_FAILURE)
+    def tell(self, ids: list[str], sending_too: bool = False) -> tuple[list[str], list[str], list[str]]:
+        """Who the messages went to, who they are still being sent to (not
+        tried yet), who they wait for after a failed try - and mark them told,
+        at once with reading them (the sending changes them meanwhile). A failed
+        one counts as told: news() says only when it goes. One not tried yet is
+        marked only with `sending_too` (the AI heard it): news() then says how
+        it went - it may still fail."""
+        sent, sending, waiting = [], [], []
+        with self._files:
+            for mid in ids:
+                path = self.dir / f"{mid}.json"
+                if not path.exists():
+                    continue
+                message = json.loads(path.read_text(encoding="utf-8"))
+                if message["stan"] == SENT:
+                    sent.append(message["do"])
+                    continue
+                if message["proby"]:
+                    waiting.append(message["do"])
+                    mark = TOLD_FAILURE if message["zgloszono"] in ("", TOLD_SENDING) else ""
+                else:
+                    sending.append(message["do"])
+                    mark = TOLD_SENDING if sending_too and not message["zgloszono"] else ""
+                if mark:
+                    message["zgloszono"] = mark
+                    _write_json(path, message)
+        return sent, sending, waiting
 
     def news(self) -> str:
         """What the conversation should hear about sending since it last
-        heard: failures once, and a late success of a failed one."""
-        failed, late = [], []
+        heard: failures once, and a later success of a failed one or of one
+        the AI heard is still being sent."""
+        failed, late, done = [], [], []
         for message in self._all():
-            if message["stan"] == WAITING and message["proby"] and not message["zgloszono"]:
+            if message["stan"] == WAITING and message["proby"] and message["zgloszono"] in ("", TOLD_SENDING):
                 self._update(message["id"], zgloszono=TOLD_FAILURE)
                 failed.append(message["do"])
-            elif message["stan"] == SENT and message["zgloszono"] == TOLD_FAILURE:
+            elif message["stan"] == SENT and message["zgloszono"] in (TOLD_FAILURE, TOLD_SENDING):
                 self._update(message["id"], zgloszono=SENT)
-                late.append(message["do"])
+                (late if message["zgloszono"] == TOLD_FAILURE else done).append(message["do"])
         parts = []
         if failed:
             parts.append(f"(Nie udało się wysłać wiadomości do: {', '.join(failed)}. "
                          "Czeka i będzie wysłana, gdy się uda.)")
         if late:
             parts.append(f"(Wiadomość do: {', '.join(late)} w końcu została wysłana.)")
+        if done:
+            parts.append(f"(Wiadomość do: {', '.join(done)} została wysłana.)")
         return (" " + " ".join(parts)) if parts else ""

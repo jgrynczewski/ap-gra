@@ -1339,6 +1339,58 @@ class MessagesTest(unittest.TestCase):
         heard = client.calls[1]["messages"][-1]["content"][0]["text"]
         self.assertIn("(Wiadomość do: Mama jeszcze nie wyszła - czeka", heard)
 
+    def test_told_still_sending_then_sent(self):
+        # ablelab-plany#182: Dalej while the sending goes on - the AI hears
+        # "still being sent", then (news) that it went, and nothing more after
+        release = threading.Event()
+        kompan, client, mailbox, conversation = self.flow(A2, A3, A1, A1)
+        kompan.outbox.run = lambda work: threading.Thread(target=work, daemon=True).start()
+        kompan.outbox.send = lambda *mail: release.wait(5)
+        conversation.answer(1)  # Mama
+        conversation.answer(1)  # To wszystko
+        with mock.patch("kompan.rozmowa.SEND_WAIT", 0.2):
+            conversation.answer(1)  # Wyślij
+        conversation.answer(1)  # Dalej - still being sent
+        self.assertEqual(kompan.outbox.waiting()[0]["zgloszono"], "wysyla")
+        conversation.answer(1)
+        heard = client.calls[1]["messages"][-1]["content"][0]["text"]
+        self.assertIn("(Wiadomość do: Mama jeszcze się wysyła.)", heard)
+        release.set()
+        for _ in range(50):
+            if not kompan.outbox.waiting():
+                break
+            time.sleep(0.1)
+        conversation.answer(1)
+        heard = client.calls[2]["messages"][-1]["content"][0]["text"]
+        self.assertIn("(Wiadomość do: Mama została wysłana.)", heard)
+        self.assertNotIn("w końcu", heard)
+        conversation.answer(1)
+        self.assertNotIn("Wiadomość do: Mama", client.calls[3]["messages"][-1]["content"][0]["text"])
+
+    def test_told_still_sending_then_failed(self):
+        release = threading.Event()
+        kompan, client, mailbox, conversation = self.flow(A2, A3, A1)
+        kompan.outbox.run = lambda work: threading.Thread(target=work, daemon=True).start()
+
+        def failing(*mail):
+            release.wait(5)
+            raise OSError("brak sieci")
+        kompan.outbox.send = failing
+        conversation.answer(1)  # Mama
+        conversation.answer(1)  # To wszystko
+        with mock.patch("kompan.rozmowa.SEND_WAIT", 0.2):
+            conversation.answer(1)  # Wyślij
+        conversation.answer(1)  # Dalej - still being sent
+        conversation.answer(1)
+        release.set()
+        for _ in range(50):
+            if kompan.outbox.waiting()[0]["proby"]:
+                break
+            time.sleep(0.1)
+        conversation.answer(1)
+        heard = client.calls[2]["messages"][-1]["content"][0]["text"]
+        self.assertIn("(Nie udało się wysłać wiadomości do: Mama.", heard)
+
     def test_send_wait_grows_with_people(self):
         self.assertEqual(rozmowa.send_wait(1), rozmowa.SEND_WAIT)
         self.assertGreater(rozmowa.send_wait(3), rozmowa.send_wait(1))
