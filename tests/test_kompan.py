@@ -1295,11 +1295,12 @@ class MessagesTest(unittest.TestCase):
         conversation.answer(1)  # Jurek
         conversation.answer(2)  # Mama
         conversation.answer(2)  # Tata
-        with mock.patch("kompan.rozmowa.SEND_WAIT", 0.3), mock.patch("kompan.rozmowa.SEND_WAIT_MAX", 0.3):
+        with mock.patch("kompan.rozmowa.SEND_WAIT", 0.3):
             conversation.answer(1)  # Wyślij
         self.assertEqual(conversation.view()["tekst"],
                          "Wiadomość wysłana do: Jurek. Wysyłam jeszcze do: Mama, Tata.")
-        self.assertEqual([m["zgloszono"] for m in kompan.outbox.waiting()], ["", ""])
+        # Seen on the screen: marked at once (left without Dalej, news() still tells)
+        self.assertEqual([m["zgloszono"] for m in kompan.outbox.waiting()], ["wysyla", "wysyla"])
         release.set()
         for _ in range(50):
             if len(sent) == 3:
@@ -1312,8 +1313,10 @@ class MessagesTest(unittest.TestCase):
         self.assertIn("(Wiadomość wysłana do: Jurek, Mama, Tata.)", heard)
         self.assertNotIn("nie wyszła", heard)
         conversation.answer(1)
-        # Went out without a failure: nothing "finally went" for the AI
-        self.assertNotIn("w końcu", client.calls[2]["messages"][-1]["content"][0]["text"])
+        # Went out without a failure, heard at Dalej: nothing more for the AI
+        later = client.calls[2]["messages"][-1]["content"][0]["text"]
+        self.assertNotIn("w końcu", later)
+        self.assertNotIn("została wysłana", later)
 
     def test_not_tried_then_failed_comes_as_news(self):
         release = threading.Event()
@@ -1391,11 +1394,8 @@ class MessagesTest(unittest.TestCase):
         heard = client.calls[2]["messages"][-1]["content"][0]["text"]
         self.assertIn("(Nie udało się wysłać wiadomości do: Mama.", heard)
 
-    def test_send_wait_grows_with_people(self):
-        self.assertEqual(rozmowa.send_wait(1), rozmowa.SEND_WAIT)
-        self.assertGreater(rozmowa.send_wait(3), rozmowa.send_wait(1))
-        self.assertEqual(rozmowa.send_wait(10), rozmowa.SEND_WAIT_MAX)
-        self.assertLess(rozmowa.SEND_WAIT_MAX, 10)  # AP waits 10 s for the answer
+    def test_send_wait_leaves_time_for_recording(self):
+        self.assertLessEqual(rozmowa.SEND_WAIT, 4)  # AP waits 10 s for the answer
 
     def test_gmail(self):
         sent = []

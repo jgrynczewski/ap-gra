@@ -318,6 +318,9 @@ class Outbox:
                 message = json.loads(path.read_text(encoding="utf-8"))
                 if message["stan"] == SENT:
                     sent.append(message["do"])
+                    if message["zgloszono"] == TOLD_SENDING:  # heard now that it went
+                        message["zgloszono"] = SENT
+                        _write_json(path, message)
                     continue
                 if message["proby"]:
                     waiting.append(message["do"])

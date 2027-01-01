@@ -257,11 +257,10 @@ NOT_SENT_ASK = ("{}. Nic nie zostało wysłane. Twoja poprzednia wypowiedź nie 
                 "odpowiedz od nowa; nie mów, że list wyszedł.")
 # After Wyślij: a screen saying what really happened (perfective, no gender forms),
 # then Dalej. AP waits for the answer up to 10 s - the sending gets a few of them.
-# Mails go one after another (about 0.7 s each), so more people get a little
-# more time - capped: the rest of AP's 10 s is for recording the result.
-SEND_WAIT = 4.0  # [s] one message
-SEND_WAIT_PER_MESSAGE = 0.5  # [s] each next one
-SEND_WAIT_MAX = 6.0  # [s] + recording the result; AP waits 10 s
+# The same wait for any number of people: the rest of AP's 10 s is for
+# recording the result (longer with more names); who is not tried yet hears
+# "Wysyłam jeszcze do" and later how it went.
+SEND_WAIT = 4.0  # [s] + recording the result; AP waits 10 s
 SENT_TO = "Wiadomość wysłana do: {}."
 # Not tried yet (the sending takes longer than the wait) - not a failure
 SENDING = "Wysyłam jeszcze do: {}."
@@ -270,10 +269,6 @@ SENT_INFO = " (Wiadomość wysłana do: {}.)"
 SENDING_INFO = " (Wiadomość do: {} jeszcze się wysyła.)"
 NOT_YET_INFO = " (Wiadomość do: {} jeszcze nie wyszła - czeka, system sam spróbuje znowu.)"
 
-
-def send_wait(messages: int) -> float:
-    """How long the screen after Wyślij waits for the sending of `messages` mails."""
-    return min(SEND_WAIT_MAX, SEND_WAIT + SEND_WAIT_PER_MESSAGE * max(0, messages - 1))
 
 # A message from someone during a conversation
 YES = "Tak"
@@ -1716,7 +1711,7 @@ class Conversation:
                 sending = self.message["wiadomosci"] if self.message and self.message["etap"] == "wynik" else []
         if sending:
             # Wyślij: a moment for the sending (outside the lock), then say how it went
-            self.kompan.outbox.wait_tried(sending, send_wait(len(sending)))
+            self.kompan.outbox.wait_tried(sending, SEND_WAIT)
             with self._lock:
                 record = self.message["tekst"] = self._send_result(self.message)
                 self.log.write("wysylka_wynik", tekst=record)
@@ -2052,8 +2047,9 @@ class Conversation:
     def _send_result(self, flow: dict) -> str:
         """The screen after Wyślij. A message that failed counts as told, so
         the AI hears later only that it finally went (Outbox.news); one not
-        tried yet is marked only at Dalej, when the AI hears it."""
-        sent, sending, waiting = self.kompan.outbox.tell(flow["wiadomosci"])
+        tried yet too - the user saw "Wysyłam jeszcze", so news() says how it
+        went even when the flow is left without Dalej."""
+        sent, sending, waiting = self.kompan.outbox.tell(flow["wiadomosci"], sending_too=True)
         parts = [SENT_TO.format(", ".join(sent))] if sent else []
         if sending:
             parts.append(SENDING.format(", ".join(sending)))
