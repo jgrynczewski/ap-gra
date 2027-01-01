@@ -2586,10 +2586,10 @@ class Conversation:
     def leave(self) -> None:
         """ZAKOŃCZ: nothing ends, AI work in progress will wait for the return."""
         with self._lock:
+            # After a saved poem went (the result screen) too: nothing asked of
+            # the AI - nobody would see the answer (AP goes back to Wiersze), and
+            # the AI knows what went (state "wyslane"). The screen stays as it is.
             self.log.write("wyjscie", status=self.status)
-            flow = self.message if self.status == PRZEKAZ else None
-            if flow and flow.get("zapisany") and flow["etap"] == "wynik":
-                self._message_answer(NEXT)  # the saved poem already went: closed, as after Dalej
 
     def can_go_back(self) -> bool:
         flow = self.message if self.status == PRZEKAZ else None

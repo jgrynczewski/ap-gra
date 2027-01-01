@@ -1772,14 +1772,16 @@ class SavedPoemSendingTest(unittest.TestCase):
         self.assertIn("nie został wysłany", self.client.calls[0]["messages"][0]["content"][0]["text"])
         self.assertEqual(self.mailbox.mails, [])
 
-    def test_zakoncz_after_sending_closes_it(self):
+    def test_zakoncz_after_sending_asks_no_ai(self):
         conversation = self.sending("Kasia", answers=(A2,))
         conversation.answer(1)  # Kasia
         self.confirm(conversation)
         conversation.answer(1)  # Wyślij
         conversation.leave()
-        self.assertIsNone(conversation.message)
-        self.assertIn("(Wiadomość wysłana do: Kasia.)", self.client.calls[0]["messages"][0]["content"][0]["text"])
+        # Nobody sees an answer after ZAKOŃCZ: the AI not asked, no steps (not
+        # the conversation WRÓĆ DO ROZMOWY goes back to)
+        self.assertEqual(self.client.calls, [])
+        self.assertEqual(conversation.steps, [])
 
 
 # Made-up people: more than fit one screen of the list
