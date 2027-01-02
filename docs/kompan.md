@@ -10,7 +10,7 @@ Pomysł pochodzi z repozytorium `kompan` (gałąź `feat/user-context-system`), 
 
 ### Rozmowa
 
-- Kompan zadaje jedno pytanie naraz. Pod nim są, w pionie, 2-4 odpowiedzi od AI, a w rzędzie na dole **Blisko** (AI dopytuje, co było trafne), **Inne propozycje**, **Zmień temat**, **WRÓĆ** i **ZAKOŃCZ**
+- Kompan zadaje jedno pytanie naraz. Pod nim są, w pionie, 2-4 odpowiedzi od AI, a w rzędzie na dole **Blisko** (AI dopytuje, co było trafne), **Inne propozycje**, **Zmień temat**, **WRÓĆ** i **ZAKOŃCZ**. **Inne propozycje drugi raz z rzędu** na tym samym pytaniu (ablelab-plany #201, w rozmowie, Listach i Wierszach): zamiast dalszego zgadywania pytania tak/nie - AI zostawia pole `opcje` puste, kod daje **Tak** / **Nie** / **Nie wiem** i przed pierwszym pytaniem mówi „Spróbujmy inaczej. Zadam Ci kilka pytań, na które odpowiesz tak albo nie. Razem znajdziemy, o co chodzi.”; trwa, póki użytkownik na nie odpowiada (albo naciska Inne propozycje - inne pytanie tak/nie) i AI nie wróci do zwykłych odpowiedzi; inny wybór liczy od nowa
 - **Pyta tylko wtedy, gdy odpowiedź coś zmieni.** Unika ślepych uliczek, np. zgadywania koloru czapki („czerwony? zielony? niebieski?”), gdzie użytkownik w końcu mówi „tak” na odczepnego. Po dwóch nieudanych próbach w tej samej sprawie pyta, czy to w ogóle ważne
 - Rozmowa nie ma wyznaczonego końca. ZAKOŃCZ znaczy „na razie wychodzę”
 - Wejście do modułu, jak w grach: **WRÓĆ DO ROZMOWY** (ostatnia, kafelek mówi o czym), **NOWA ROZMOWA** (czyści tylko bieżący wątek, pamięć zostaje), **CO O MNIE WIESZ**. Przy pierwszym wejściu od razu nowa rozmowa

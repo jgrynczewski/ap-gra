@@ -27,7 +27,7 @@ from ..skrzynka import LETTER_BUTTON
 from ..rozmowa import (ANYONE_ELSE, EVERYBODY, LETTER_GO_ON, LETTER_LATER, LETTER_OTHER, MAX_OPTIONS, MIN_OPTIONS,
                        MORE_PEOPLE, NEXT, NO_SKILL, PARTLY_ANSWERED, PEOPLE_OPTIONS, QUESTIONS_LEFT, SUMMARY_ANSWERS,
                        NO, ONLY, PRZEKAZ, PYTANIE, SCHEMA, THATS_ALL, WHO_REPLY, WRITE_LETTER, YES, BLAD,
-                       LIMIT, MYSLI,
+                       LIMIT, MYSLI, YES_NO_START,
                        Conversation, ConversationError, _write_json, for_line, paged, problems, stamp,
                        to_people)
 from ..skrzynka import LATER
@@ -504,7 +504,7 @@ class LetterSession(Conversation):
         """The answers rejected with Inne propozycje in this letter, the last ones too."""
         rejected = []
         for step in self.steps:
-            if step is self.steps[-1] or LETTER_OTHER in (step["wybor"] or ""):
+            if step is self.steps[-1] or any(other in (step["wybor"] or "") for other in (LETTER_OTHER, YES_NO_START)):
                 rejected += [o for o in step["ai"]["opcje"] if o not in rejected and not SHOW_LETTER.search(o)]
         return rejected
 
@@ -531,7 +531,7 @@ class LetterSession(Conversation):
         return ""  # what happened meanwhile is for the conversation
 
     def _choose(self, message: str) -> None:
-        if message == LETTER_OTHER and self.steps:
+        if message in (LETTER_OTHER, YES_NO_START) and self.steps:
             # The prompt alone did not stop the AI from repeating them: the code lists them
             message += REJECTED.format(" | ".join(f"«{o}»" for o in self._rejected()))
         self._tell(message)  # no review of notes while writing a letter
