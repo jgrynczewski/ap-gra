@@ -19,17 +19,20 @@ ending, with the time. The id of the playthrough travels in the state
 before) gets a new one. A failure to write the log never stops the game.
 """
 
+import io
 import json
 import logging
 import os
 import re
+import tempfile
 import threading
+import zipfile
 from pathlib import Path
 from secrets import token_hex
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -216,6 +219,36 @@ def user_game_frame(game: str, name: str) -> FileResponse:
     if not FRAME.fullmatch(name):
         raise UnknownGame(f"Nie ma klatki {name!r}.")
     return FileResponse(_user_file(game, "animacja", name), media_type="image/png")
+
+
+@app.get("/v1/gry/{game}/studio")
+def user_game_for_studio(game: str) -> Response:
+    """The web version of a user game as a zip for AbleLab Studio (ablelab-plany#116):
+    what tools/web.py builds, nothing else. AP sends it to Wicero itself. Only
+    games made by the user - a built-in game is not theirs to publish."""
+    if game in GAMES or game not in all_games():
+        raise UnknownGame(f"Nie ma gry użytkownika {game!r}.")
+    from tools import web  # only here: lameenc and PIL are not needed to play
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "web"
+        try:
+            web.build(USER_GAMES / game, out)
+        except (OSError, ValueError, ScenarioError) as error:
+            log.warning("nie zbudowano paczki gry %s: %s", game, error)
+            return JSONResponse({"error": f"Nie udało się przygotować gry: {error}"}, status_code=422)
+        except ImportError:
+            raise  # lameenc / PIL missing: the server is broken, not the game - a 500
+        except Exception:  # noqa: BLE001 - other broken files (wave, PIL, lameenc, odd gra.json): a 422, not a bare 500
+            log.exception("nie zbudowano paczki gry %s", game)
+            return JSONResponse({"error": "Nie udało się przygotować gry: jeden z jej plików jest uszkodzony."},
+                                status_code=422)
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for path in sorted(out.rglob("*")):
+                if path.is_file():
+                    archive.write(path, path.relative_to(out).as_posix())
+    return Response(buffer.getvalue(), media_type="application/zip")
 
 
 @app.get("/v1/health")

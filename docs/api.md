@@ -19,6 +19,7 @@ Cienka warstwa nad silnikiem (`api/app.py` → `engine.Game`). Na komputerze z A
 | `GET /v1/gry/<id>/audio/<nazwa>.wav` | - | nagranie gry użytkownika (adres z widoku) |
 | `GET /v1/gry/<id>/kafelek.png` | - | obrazek na przycisk gry użytkownika |
 | `GET /v1/gry/<id>/animacja/<nnnn>.png` | - | klatka animacji gry użytkownika (`0000.png`, `0001.png`, ...) |
+| `GET /v1/gry/<id>/studio` | - | gra użytkownika gotowa do publikacji w AbleLab Studio (ablelab-plany#116): paczka zip z `tools/web.py` (`gra.json`, nagrania mp3, `animacja.webp`, `kafelek.webp`, nic więcej). Niczego nie wysyła - do Wicero (`POST /v1/studio/works?source=<id>`) wysyła AP. Gra wbudowana albo nieznana → 404; nie da się zbudować → 422 `{"error"}` |
 
 **Kafelek i animacja** (gry użytkownika; wbudowane - `null`, AP rysuje je sam): `kafelek` - adres obrazka albo `null`; `animacja` - `{"fps", "klatki", "szerokosc", "wysokosc", "adres"}` albo `null`. Klatki: `adres` + `0000.png` ... (`klatki` - 1), w pętli, `fps` klatek na sekundę; jedna klatka = nieruchomy obrazek (animacja się nie udała). Kafelek = pierwsza klatka. Klient skaluje klatki do swojego panelu (proporcje ok. 1,08 : 1).
 
