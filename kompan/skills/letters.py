@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
 from kreator.ai import AI
 from kreator.wspolne import new_id
 
-from ..poczta import CLOSED, writer
+from ..poczta import CLOSED, FROM, writer
 from ..skrzynka import LETTER_BUTTON
 from ..rozmowa import (ANYONE_ELSE, EVERYBODY, LETTER_GO_ON, LETTER_LATER, LETTER_OTHER, MAX_OPTIONS, MIN_OPTIONS,
                        MORE_PEOPLE, NEXT, NO_SKILL, PARTLY_ANSWERED, PEOPLE_OPTIONS, QUESTIONS_LEFT, SUMMARY_ANSWERS,
@@ -89,6 +90,17 @@ TAKEN_OVER_INFO = " (Ten list ta osoba pisze dalej poza rozmową, z „Napisz li
 # What a letter told about the questions left; the next letter in the reply says it anew
 QUESTIONS_LEFT_TOLD = re.compile(".*?".join(re.escape(part) for part in QUESTIONS_LEFT.split("{}")), re.S)
 NEW_LETTER = "Nowy list"
+# A reply about a poem (ablelab-plany #200): the poem saved lately goes in the reply, as saved
+# (the output Wyślij of a poem, like WYŚLIJ KOMUŚ), before any AI. About a poem: the mail
+# or the user's message it answers (odpowiedz_na) speaks of one
+ABOUT_POEM = re.compile(r"\bwiersz|\bwierszyk|\bpoezj|\bpoemat", re.I)
+RECENT_POEM_DAYS = 2  # the poems saved (or fixed) in the last days are offered
+RECENT_POEMS_MAX = 4  # the newest ones; with "Nie, napiszę list" on one screen
+POEM_ONE_ASK = "Wysłać wiersz „{tytul}” w odpowiedzi do: {osoba}?"
+POEM_WHICH_ASK = "Który wiersz wysłać w odpowiedzi do: {osoba}?"
+SEND_POEM = "Wyślij wiersz"
+JUST_LETTER = "Nie, napiszę list"
+POEM_LETTER = "Przesyłam wiersz „{tytul}”.\n\n{tekst}"
 ENTRY_BUTTON = LETTER_BUTTON  # the entry screen in AP (napisz_list) and WIADOMOŚCI: starts this skill
 # "To wszystko, pokaż list" is the way out: never rejected, and only after it the letter
 SHOW_LETTER = re.compile(r"\bto (?:już )?wszystko\b|\bpoka[żz]\w* list\b", re.I)
@@ -133,10 +145,20 @@ INTERFACE = {
     "listy_do_kogo": WHO_ASK, "listy_zgadza_sie": IS_IT_RIGHT, "listy_ktos_inny": SOMEONE_ELSE,
     "listy_jaka_sprawa": WHAT_ASK, "listy_inna_sprawa": OTHER_TOPIC,
     "listy_nowy_list": NEW_LETTER, "napisz_list": ENTRY_BUTTON, "listy_nie_wyslany": NOT_SENT_END, "listy_odlozony": PUT_AWAY_END,
+    "listy_wyslij_wiersz": SEND_POEM, "listy_tylko_list": JUST_LETTER,
     "listy_brak_osob": NO_PEOPLE, "listy_nie_pisze": GIVE_UP, "komus_jeszcze": ANYONE_ELSE, "listy_napisz_o_tym": OFFER,
     **{f"listy_sprawa_{n}": topic for n, topic in enumerate(TOPICS, 1)},
 }
 
+
+
+def _saved_since(poem: dict, since: datetime) -> bool:
+    """Saved or fixed since then (an old imported poem may have a date without the time)."""
+    try:
+        when = datetime.fromisoformat(poem.get("zmieniono") or poem["utworzono"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)) >= since
 
 
 def without_questions_left(info: str) -> str:
@@ -148,8 +170,9 @@ def without_questions_left(info: str) -> str:
 
 class LetterSession(Conversation):
     """One letter. self.setup - the stages before the AI and what was chosen:
-    {"stage": "draft" | "who" | "who_more" | "who_confirm" | "what" | "what_confirm" | "go_on" | "",
+    {"stage": "draft" | "who" | "who_more" | "who_confirm" | "what" | "what_confirm" | "go_on" | "poem" | "",
      "people": [names], "candidates": [names], "page", "topic", "sentences", "draft": id,
+     "poems": [ids] (stage "poem": the recent poems offered for a reply),
      "next": id (the session shown instead, after "Piszemy dalej"), "end": text, "resume": status,
      "back_to": the id of the conversation it came from and goes back to, "forward": the id of a bounce,
      "go_on": the id of the message answered in part (after Wyślij), "told": what an earlier
@@ -250,13 +273,85 @@ class LetterSession(Conversation):
                 self._stage("what_confirm")
             else:
                 self.setup["topic"] = REPLY_TOPIC
-                self._start_ai()
+                poems = self._poems_to_offer()
+                if poems:
+                    # The buttons are fixed here: a poem removed meanwhile never shifts the others' labels
+                    self._stage("poem", poems=[poem["id"] for poem in poems], poem_buttons=self._poem_buttons(poems))
+                else:
+                    self._start_ai()
         else:
             self._stage("what")
+
+    def _poems_to_offer(self) -> list[dict]:
+        """A reply (not the next letter of a reply in parts, not NAPISZ DALEJ on one's own
+        message) to the people of the mail, about a poem: the poems saved or fixed lately,
+        the newest first; [] - nothing to offer."""
+        message = self.kompan.correspondence.get(self.setup.get("message", ""))
+        if (not message or message.get("kierunek") != FROM or self.setup.get("go_on") or not self.reply_to
+                or not set(self.setup["people"]) <= set(self._reply_people())):
+            return []
+        replied = (message.get("odpowiedz_na") or {}).get("tresc", "")
+        if replied.startswith(POEM_LETTER.split("„")[0]):
+            return []  # the user's message answered was a poem sent here: a thank-you
+        # A thank-you for a poem sent otherwise (WYŚLIJ KOMUŚ) may still get the offer - one
+        # press of "Nie, napiszę list" (accepted, PR #75)
+        if not ABOUT_POEM.search(message["tresc"] + " " + replied):
+            return []
+        since = datetime.now(timezone.utc) - timedelta(days=RECENT_POEM_DAYS)
+        recent = [poem for poem in self.kompan.poems.all() if _saved_since(poem, since)]
+        recent.sort(key=lambda poem: poem.get("zmieniono") or poem.get("utworzono") or "", reverse=True)
+        return recent[:RECENT_POEMS_MAX]
+
+    @staticmethod
+    def _poem_buttons(poems: list[dict]) -> list[str]:
+        """The titles as buttons; the same title twice gets its number ("Zima", "Zima (2)")."""
+        buttons: list[str] = []
+        for poem in poems:
+            title, n = poem["tytul"], 1
+            while (title if n == 1 else f"{title} ({n})") in buttons:
+                n += 1
+            buttons.append(title if n == 1 else f"{title} ({n})")
+        return buttons
+
+    def _offered_poems(self) -> list[tuple[str, dict]]:
+        """(button, poem) of the stage "poem" still there (one removed meanwhile is left out)."""
+        ids = self.setup.get("poems", [])
+        buttons = self.setup.get("poem_buttons") or self._poem_buttons(  # a session saved before the labels
+            [self.kompan.poems.get(pid) or {"tytul": ""} for pid in ids])
+        pairs = zip(buttons, ids)
+        return [(button, poem) for button, poem in ((b, self.kompan.poems.get(pid)) for b, pid in pairs) if poem]
+
+    def _poem_screen(self) -> tuple[str, list[str]]:
+        poems, who = self._offered_poems(), ", ".join(self.setup["people"])
+        if len(poems) == 1:
+            return POEM_ONE_ASK.format(tytul=poems[0][1]["tytul"], osoba=who), [SEND_POEM, JUST_LETTER]
+        return POEM_WHICH_ASK.format(osoba=who), [button for button, _ in poems] + [JUST_LETTER]
+
+    def _send_poem(self, poem: dict) -> None:
+        """The poem chosen: a short letter with it, to confirm and send as a reply in the topic.
+        The screens of a saved poem (no Popraw, WRÓĆ between its parts); the end - _saved_poem_end."""
+        people = list(self.setup["people"])
+        self.setup["stage"] = ""
+        self.message = {"etap": "potwierdz", "pytanie": "", "powitanie": "", "temat": poem["tytul"],
+                        "tresc": POEM_LETTER.format(tytul=poem["tytul"], tekst=poem["tekst"]),
+                        "dla": people, "dla_modelu": [], "kandydaci": people, "odbiorcy": people, "strona": 0,
+                        "czesc": 0, "odpowiedz": True, "wiersz": True, "zapisany": True, "wstecz": [],
+                        "unanswered": []}
+        self.status = PRZEKAZ
+        self.log.write("listy_wiersz", wiersz=poem["id"])
+        self._shown()
+        self._save()
+        self._record(self._confirmation(self.message))
+
+    def _saved_poem_end(self, opening: str, info: str = "", result: str = "") -> str:
+        """The poem of a reply went or not: the letter ends as any letter does (no AI)."""
+        return self._message_end(info, result)
 
     def _setup_screen(self) -> tuple[str, list[str]]:
         setup = self.setup
         stage = setup["stage"]
+        if stage == "poem":
+            return self._poem_screen()
         if stage == "draft":
             draft = self.letters.get(setup["draft"])
             title = draft.title() if draft else ""
@@ -327,6 +422,15 @@ class LetterSession(Conversation):
                     self._stage("who_more")
                 else:
                     self._what()
+        elif stage == "poem":
+            poems = self._offered_poems()
+            buttons = dict(poems)
+            if chosen == SEND_POEM and len(poems) == 1:
+                self._send_poem(poems[0][1])
+            elif chosen != JUST_LETTER and chosen in buttons:
+                self._send_poem(buttons[chosen])
+            else:  # Nie, napiszę list (or the poems are gone): the reply with the AI
+                self._start_ai()
         elif stage == "what_confirm":
             if chosen == OTHER_TOPIC:
                 setup["topic"] = ""
