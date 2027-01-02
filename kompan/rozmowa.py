@@ -1510,10 +1510,10 @@ class Conversation:
                             and not any(str(v).strip() for v in (answer.get("gra") or {}).values()) and not (answer.get("wiersz") or {}).get("tekst", "").strip()
                             and not (answer.get("przekaz") or {}).get("tresc", "").strip())
             if asked_yes_no:
-                # The intro before the first one is part of the text: checked for length with it
-                text = answer["wypowiedz"].strip()
-                answer = {**answer, "opcje": [YES, NO, DONT_KNOW],
-                          "wypowiedz": f"{YES_NO_INTRO} {text}" if first_yes_no else text}
+                # Only Tak / Nie / Nie wiem: no search, "Ktoś z mojej listy" or skill offer
+                # beside them (one uniform reaction)
+                answer = {**answer, "opcje": [YES, NO, DONT_KNOW], "szukaj": dict(NO_SEARCH),
+                          "o_osobe": False, "skill": dict(NO_SKILL)}
             search = self.kompan.search_on()
             listed = bool(self.kompan.list_people())
             found = self._problems(answer, search, listed)
@@ -1529,7 +1529,10 @@ class Conversation:
                     # proposal goes, the answer stays
                     self.log.write("szukanie_pominiete", zapytanie=lookup["zapytanie"], powod=word)
                     lookup = dict(NO_SEARCH)
-                return {"wypowiedz": answer["wypowiedz"].strip(),
+                text = answer["wypowiedz"].strip()
+                # The short intro goes on only now: never in what the AI is shown to fix (PR #76);
+                # one sentence more than the AI wrote - accepted
+                return {"wypowiedz": f"{YES_NO_INTRO} {text}" if asked_yes_no and first_yes_no else text,
                         "opcje": [] if summing_up else [o.strip() for o in answer["opcje"]],
                         "tytul_rozmowy": answer["tytul_rozmowy"].strip(),
                         "zapamietaj": [{"tekst": n["tekst"].strip(), "skad": n["skad"]}
