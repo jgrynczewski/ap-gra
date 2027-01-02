@@ -23,6 +23,7 @@ from kompan.rozmowa import (ANYONE_ELSE, MORE_PEOPLE, DONT_SEND, FIX, FIXED, INN
                             ZMIEN_TEMAT, Kompan)
 from kompan.rozmowa import PROMPT as CONVERSATION_PROMPT  # noqa: E402
 from kompan.rozmowa import QUESTIONS_LEFT, for_line, to_people  # noqa: E402
+from kompan.rozmowa import DONT_KNOW, YES_NO_INTRO, YES_NO_START  # noqa: E402
 from kompan.skills.letters import (DESCRIPTION, GIVE_UP, GO_ON_ASK, NOT_SENT_INFO, OFFER, PUT_AWAY_INFO, TAKEN_OVER_INFO,  # noqa: E402
                                    LetterSession)  # noqa: E402
 from kompan.poczta import CLOSED  # noqa: E402
@@ -353,6 +354,24 @@ class RecipientsLineTest(unittest.TestCase):
         self.assertEqual(view["status"], PRZEKAZ)
 
 
+class YesNoInLettersTest(unittest.TestCase):
+    """ "Inne propozycje" twice in a row in a letter: yes/no questions too (ablelab-plany #201)."""
+
+    def test_yes_no_then_the_summary(self):
+        ask = said("Czy coś się zacina albo blokuje?", letter=True, title="Zaproszenie dla Mamy")
+        kompan, client, _ = setup(DETAILS, DETAILS, ask, SUMMED_UP)
+        session = to_mama(kompan, NEW_TOPIC)
+        choose(session, INNE_PROPOZYCJE)
+        self.assertIn(LETTER_OTHER, told(client))  # the first time: as before
+        view = choose(session, INNE_PROPOZYCJE)
+        self.assertIn(YES_NO_START, told(client))
+        self.assertNotIn(LETTER_OTHER, told(client))
+        self.assertEqual(view["tekst"], f"{YES_NO_INTRO} Czy coś się zacina albo blokuje?")
+        self.assertEqual(texts(view["opcje"]), [YES, NO, DONT_KNOW])
+        view = choose(session, YES)
+        self.assertEqual(texts(view["opcje"]), [YES, NO, FIX])  # the summary, as always
+
+
 class ReplyAboutPoemTest(unittest.TestCase):
     """A reply to a mail about the user's poem (ablelab-plany #200): the AI gets the user's
     message it answers; a recent saved poem can go in the reply, with no AI."""
@@ -478,9 +497,11 @@ class TopicsTest(unittest.TestCase):
     def test_other_proposals_many_times_stay_in_the_letter(self):
         kompan, client, _ = setup(*[DETAILS] * 6)
         session = to_mama(kompan, NEW_TOPIC)
-        for _ in range(5):
+        for n in range(5):
             view = choose(session, INNE_PROPOZYCJE)
-            self.assertIn(LETTER_OTHER, told(client))
+            # The second time in a row yes/no questions are asked for (#201); the AI giving
+            # answers anyway - a plain Inne next time, then yes/no again (never YES_NO_START over and over)
+            self.assertIn(YES_NO_START if n % 2 else LETTER_OTHER, told(client))
             self.assertEqual(view["status"], PYTANIE)
 
     def test_other_proposals_list_what_was_rejected(self):

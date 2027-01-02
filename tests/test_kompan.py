@@ -31,6 +31,7 @@ from kompan.rozmowa import (ALL_GOOD, ANYONE_ELSE, BLAD, BLISKO, DONT_SEND, FIX,
                             WINDOW_MAX, WRONG, ZMIEN_TEMAT, ConversationError, Kompan, private_word,
                             problems, review_text, stamp)
 from kompan.rozmowa import DONT_SAVE, NEXT, SAVE, ZAPIS  # noqa: E402
+from kompan.rozmowa import DONT_KNOW, NO, YES, YES_NO_INTRO, YES_NO_OTHER, YES_NO_START  # noqa: E402
 from kompan.rozmowa import SUMMARY_CHARS, SUMMARY_NEAR, SUMMARY_RETRY  # noqa: E402
 from kompan import rozmowa  # noqa: E402
 from kompan.rozmowa import FROM_LIST, LIST_ASK, LIST_NO_LETTERS, LISTA, NOT_LISTED  # noqa: E402
@@ -121,6 +122,93 @@ def kinds(conversation):
 
 def texts(buttons):
     return [b["tekst"] for b in buttons]
+
+
+def press(conversation, text):
+    """Choose the button with this text."""
+    view = conversation.view()
+    conversation.answer(next(b["numer"] for b in view["opcje"] + view["stale"] if b["tekst"] == text))
+    return conversation.view()
+
+
+def last_told(client, call=-1):
+    content = client.calls[call]["messages"][-1]["content"]
+    return content if isinstance(content, str) else content[0]["text"]
+
+
+class YesNoTest(unittest.TestCase):
+    """ "Inne propozycje" twice in a row: yes/no questions (ablelab-plany #201)."""
+    ASK = said("Czy coś się zacina albo blokuje?")  # no answers: a yes/no question
+    ASK2 = said("Czy coś przesuwa się na ekranie?")
+
+    def test_the_first_time_other_answers_the_second_time_yes_no(self):
+        kompan, client = make(A3, A3, self.ASK, self.ASK2, A2)
+        conversation = kompan.new()
+        view = press(conversation, INNE_PROPOZYCJE)
+        self.assertTrue(last_told(client).endswith(") " + INNE_PROPOZYCJE))  # the first time: as before
+        self.assertEqual(texts(view["opcje"]), A3["opcje"])
+        view = press(conversation, INNE_PROPOZYCJE)
+        self.assertIn(YES_NO_START, last_told(client))
+        self.assertEqual(view["tekst"], f"{YES_NO_INTRO} Czy coś się zacina albo blokuje?")
+        self.assertEqual(texts(view["opcje"]), [YES, NO, DONT_KNOW])
+        self.assertEqual(texts(view["stale"]), FIXED)
+        view = press(conversation, NO)
+        self.assertTrue(last_told(client).endswith("Wybór: Nie"))
+        self.assertEqual(view["tekst"], "Czy coś przesuwa się na ekranie?")  # told once, at the start
+        self.assertEqual(texts(view["opcje"]), [YES, NO, DONT_KNOW])
+        view = press(conversation, YES)
+        self.assertEqual(texts(view["opcje"]), A2["opcje"])  # answers from the AI again: as before
+
+    def test_another_choice_in_between_starts_counting_again(self):
+        kompan, client = make(A3, A3, A3, A3)
+        conversation = kompan.new()
+        press(conversation, INNE_PROPOZYCJE)
+        press(conversation, "Obrona")
+        view = press(conversation, INNE_PROPOZYCJE)
+        self.assertNotIn(YES_NO_START, last_told(client))
+        self.assertEqual(texts(view["opcje"]), A3["opcje"])
+
+    def test_empty_answers_outside_yes_no_are_a_mistake(self):
+        kompan, client = make(self.ASK, A1)
+        conversation = kompan.new()
+        self.assertEqual(texts(conversation.view()["opcje"]), A1["opcje"])  # corrected
+        self.assertIn("odpowiedzi do wyboru", last_told(client))
+
+    def test_other_proposals_in_yes_no_ask_another_question(self):
+        kompan, client = make(A3, A3, self.ASK, self.ASK2)
+        conversation = kompan.new()
+        press(conversation, INNE_PROPOZYCJE)
+        press(conversation, INNE_PROPOZYCJE)
+        view = press(conversation, INNE_PROPOZYCJE)
+        self.assertIn(YES_NO_OTHER, last_told(client))
+        self.assertEqual((view["tekst"], texts(view["opcje"])), (self.ASK2["wypowiedz"], [YES, NO, DONT_KNOW]))
+
+    def test_yes_no_asked_but_not_given_then_a_plain_other(self):
+        kompan, client = make(A3, A3, A3, A3)
+        conversation = kompan.new()
+        press(conversation, INNE_PROPOZYCJE)
+        press(conversation, INNE_PROPOZYCJE)  # yes/no asked for, the AI gives answers anyway
+        self.assertIn(YES_NO_START, last_told(client))
+        press(conversation, INNE_PROPOZYCJE)
+        self.assertNotIn(YES_NO_START, last_told(client))  # not over and over
+
+    def test_a_yes_no_question_gets_nothing_beside_its_answers(self):
+        ask = {**self.ASK, "o_osobe": True}
+        kompan, client = make(A3, A3, ask)
+        conversation = kompan.new()
+        press(conversation, INNE_PROPOZYCJE)
+        view = press(conversation, INNE_PROPOZYCJE)
+        self.assertEqual(texts(view["opcje"]), [YES, NO, DONT_KNOW])
+
+    def test_back_decides_again(self):
+        kompan, client = make(A3, A3, self.ASK, A1)
+        conversation = kompan.new()
+        press(conversation, INNE_PROPOZYCJE)
+        press(conversation, INNE_PROPOZYCJE)
+        conversation.back()
+        view = press(conversation, "Obrona")  # not yes/no any more: the AI's answers
+        self.assertNotIn(YES_NO_START, last_told(client))
+        self.assertEqual(texts(view["opcje"]), A1["opcje"])
 
 
 class ConversationTest(unittest.TestCase):

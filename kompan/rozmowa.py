@@ -188,6 +188,18 @@ BLISKO = "Blisko"
 INNE_PROPOZYCJE = "Inne propozycje"
 ZMIEN_TEMAT = "Zmień temat"
 FIXED = [BLISKO, INNE_PROPOZYCJE, ZMIEN_TEMAT]
+# "Inne propozycje" the second time in a row on one question (ablelab-plany #201): no more
+# guessing - yes/no questions narrow it down. The AI leaves "opcje" empty, the code gives
+# Tak / Nie / Nie wiem and says YES_NO_INTRO before the first question
+YES_NO_INTRO = "Spróbujmy inaczej: pytania tak albo nie."
+DONT_KNOW = "Nie wiem"
+YES_NO_START = ("Inne propozycje drugi raz z rzędu: żadna propozycja nie pasuje. Nie zgaduj dalej. Zadaj jedno "
+                "pytanie, na które da się odpowiedzieć tak albo nie, o rodzaj sprawy, nie o wariant tych samych "
+                "propozycji (np. „Czy coś się zacina albo blokuje?”). System sam zapowie te pytania. Pole opcje "
+                "zostaw puste: system da odpowiedzi „Tak”, „Nie”, „Nie wiem”. Tak pytaj dalej, aż będzie jasne, "
+                "o co chodzi; wtedy wracasz do zwykłych odpowiedzi do wyboru.")
+YES_NO_OTHER = ("Inne propozycje (przy pytaniach tak/nie: zadaj inne pytanie tak albo nie, o coś innego; "
+                "pole opcje puste)")
 START = "Zacznij nową rozmowę."
 CONTINUED = "Wcześniejsza część tej rozmowy jest w streszczeniu."
 NOTES_WHERE = ("Twoje notatki (pole zapamietaj) są w pierwszej wiadomości rozmowy, z dniem zapisu; "
@@ -1494,8 +1506,23 @@ class Conversation:
     def _valid_answer(self, cancelled: Callable[[], bool] | None = None) -> dict:
         with self._lock:
             messages = self._messages()
+            step = self.steps[-1] if self.steps else {}
+            yes_no, first_yes_no = bool(step.get("tak_nie")), YES_NO_START in (step.get("wybor") or "")
         for attempt in range(1, ATTEMPTS + 1):
-            answer = self._ask_ai(messages, cancelled)
+            raw = answer = self._ask_ai(messages, cancelled)
+            # A yes/no question (#201): a question with no answers (an idea, a poem, a message
+            # or a summary keep their own form) gets Tak / Nie / Nie wiem and nothing beside them:
+            # a search, "Ktoś z mojej listy" or a skill offer is dropped (logged) - accepted, PR #76
+            asked_yes_no = yes_no and self._bare_question(answer)
+            if asked_yes_no:
+                dropped = [key for key, there in (
+                    ("szukaj", (answer.get("szukaj") or {}).get("zapytanie", "").strip()),
+                    ("o_osobe", answer.get("o_osobe")),
+                    ("skill", (answer.get("skill") or {}).get("name", "").strip())) if there]
+                if dropped:
+                    self.log.write("tak_nie_bez_dodatkow", pominiete=dropped)
+                answer = {**answer, "opcje": [YES, NO, DONT_KNOW], "szukaj": dict(NO_SEARCH),
+                          "o_osobe": False, "skill": dict(NO_SKILL)}
             search = self.kompan.search_on()
             listed = bool(self.kompan.list_people())
             found = self._problems(answer, search, listed)
@@ -1511,7 +1538,10 @@ class Conversation:
                     # proposal goes, the answer stays
                     self.log.write("szukanie_pominiete", zapytanie=lookup["zapytanie"], powod=word)
                     lookup = dict(NO_SEARCH)
-                return {"wypowiedz": answer["wypowiedz"].strip(),
+                text = answer["wypowiedz"].strip()
+                # The short intro goes on only now: never in what the AI is shown to fix (PR #76);
+                # one sentence more than the AI wrote - accepted
+                return {"wypowiedz": f"{YES_NO_INTRO} {text}" if asked_yes_no and first_yes_no else text,
                         "opcje": [] if summing_up else [o.strip() for o in answer["opcje"]],
                         "tytul_rozmowy": answer["tytul_rozmowy"].strip(),
                         "zapamietaj": [{"tekst": n["tekst"].strip(), "skad": n["skad"]}
@@ -1537,7 +1567,7 @@ class Conversation:
                         "skill": self._skill_offer(answer.get("skill") or NO_SKILL)}
             self.log.write("odpowiedz_ai_odrzucona", proba=attempt, problemy=found)
             messages = messages + [
-                {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
+                {"role": "assistant", "content": json.dumps(raw, ensure_ascii=False)},
                 {"role": "user", "content": "Popraw: " + "; ".join(found)}]
         raise AIError(f"odpowiedź AI łamie zasady po {ATTEMPTS} próbach")
 
@@ -1756,17 +1786,28 @@ class Conversation:
                 elif self._in_letter(last) and chosen == ZMIEN_TEMAT:
                     record, sending = self._letter_start(), []
                 else:
+                    # Yes/no questions (#201): started by the second "Inne propozycje" in a row,
+                    # going on while the user answers them (Tak / Nie / Nie wiem, Inne propozycje)
+                    asked_yes_no = self._yes_no_question(self.steps)
+                    yes_no = asked_yes_no and (chosen == INNE_PROPOZYCJE or number <= len(last["opcje"]))
                     if last.get("podsumowanie"):
                         message = CHOICE + self._summary_answer(chosen)
+                    elif chosen == INNE_PROPOZYCJE and asked_yes_no:
+                        message = YES_NO_OTHER
+                    elif chosen == INNE_PROPOZYCJE and self._other_again(self.steps):
+                        message, yes_no = YES_NO_START, True
                     elif self._in_letter(last) and chosen == INNE_PROPOZYCJE:
                         message = LETTER_OTHER
                     else:
                         message = chosen if chosen in FIXED else CHOICE + chosen
+                    self.steps[-1]["inne"] = chosen == INNE_PROPOZYCJE and not last.get("podsumowanie")
+                    self.steps[-1]["tak_nie"] = yes_no
                     lookup = last.get("szukaj") or NO_SEARCH
                     if lookup["zapytanie"] and number == len(last["opcje"]) + 1:
                         # The search runs with the AI work, its result goes with this choice
                         self.steps[-1]["szukanie"] = {"zapytanie": lookup["zapytanie"], "wynik": None}
-                    elif number <= len(last["opcje"]) and (mail := self._mail_asked(chosen, last["wypowiedz"])):
+                    elif (number <= len(last["opcje"]) and not asked_yes_no
+                          and (mail := self._mail_asked(chosen, last["wypowiedz"]))):
                         self._open_mail(mail, message)
                         record, sending = self._text(), []  # usually there since the mail came
                     if not mail:
@@ -1787,6 +1828,27 @@ class Conversation:
         # (AP waits for this answer a moment; a few seconds at most)
         if record:
             self._record(record if isinstance(record, list) else [record])
+
+    @staticmethod
+    def _bare_question(answer: dict) -> bool:
+        """A question with no answers, not an idea, a poem, a message or a summary."""
+        return (not any(o.strip() for o in answer["opcje"]) and not answer.get("podsumowanie")
+                and not any(str(v).strip() for v in (answer.get("gra") or {}).values())
+                and not (answer.get("wiersz") or {}).get("tekst", "").strip()
+                and not (answer.get("przekaz") or {}).get("tresc", "").strip())
+
+    @staticmethod
+    def _yes_no_question(steps: list[dict]) -> bool:
+        """The question now is a yes/no one (asked for, with the code's answers)."""
+        return (len(steps) >= 2 and bool(steps[-2].get("tak_nie"))
+                and steps[-1]["ai"]["opcje"] == [YES, NO, DONT_KNOW])
+
+    @staticmethod
+    def _other_again(steps: list[dict]) -> bool:
+        """The question now came after "Inne propozycje": pressed again, the second time in a row.
+        Not when that one already asked for yes/no questions and the AI did not ask them: then
+        a plain Inne propozycje again (never YES_NO_START over and over)."""
+        return len(steps) >= 2 and bool(steps[-2].get("inne")) and not steps[-2].get("tak_nie")
 
     def _summary_answer(self, chosen: str) -> str:
         """Tak / Nie / Popraw under a summed up letter, as the AI hears it."""
@@ -2581,6 +2643,8 @@ class Conversation:
             # The AI has not answered this choice (or will hear it again): what it was told with it goes back
             self.info = self.steps[-1].pop("dodatek", "") + self.info
             self.steps[-1].pop("szukanie", None)
+            for key in ("inne", "tak_nie"):  # chosen again: what it starts is decided again
+                self.steps[-1].pop(key, None)
             self.steps[-1]["wybor"] = None
             self.status = PYTANIE
             self.log.write("wroc", tekst=self._text(), opcje=self._options())
