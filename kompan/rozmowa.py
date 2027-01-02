@@ -1503,17 +1503,13 @@ class Conversation:
             step = self.steps[-1] if self.steps else {}
             yes_no, first_yes_no = bool(step.get("tak_nie")), YES_NO_START in (step.get("wybor") or "")
         for attempt in range(1, ATTEMPTS + 1):
-            answer = self._ask_ai(messages, cancelled)
-            # A yes/no question: no answers from the AI - the code gives them (#201)
-            # Only a plain question: an idea (gra), a poem, a message or a summary keeps its own form
-            asked_yes_no = (yes_no and not answer.get("podsumowanie") and not any(o.strip() for o in answer["opcje"])
-                            and not any(str(v).strip() for v in (answer.get("gra") or {}).values()) and not (answer.get("wiersz") or {}).get("tekst", "").strip()
-                            and not (answer.get("przekaz") or {}).get("tresc", "").strip())
+            raw = answer = self._ask_ai(messages, cancelled)
+            # A yes/no question (#201): only a bare question - no answers and nothing else
+            # proposed (an idea, a poem, a message, a summary, a search, a skill, "Ktoś z mojej
+            # listy" keep their own form); the code gives Tak / Nie / Nie wiem
+            asked_yes_no = yes_no and self._bare_question(answer)
             if asked_yes_no:
-                # Only Tak / Nie / Nie wiem: no search, "Ktoś z mojej listy" or skill offer
-                # beside them (one uniform reaction)
-                answer = {**answer, "opcje": [YES, NO, DONT_KNOW], "szukaj": dict(NO_SEARCH),
-                          "o_osobe": False, "skill": dict(NO_SKILL)}
+                answer = {**answer, "opcje": [YES, NO, DONT_KNOW]}
             search = self.kompan.search_on()
             listed = bool(self.kompan.list_people())
             found = self._problems(answer, search, listed)
@@ -1558,7 +1554,7 @@ class Conversation:
                         "skill": self._skill_offer(answer.get("skill") or NO_SKILL)}
             self.log.write("odpowiedz_ai_odrzucona", proba=attempt, problemy=found)
             messages = messages + [
-                {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
+                {"role": "assistant", "content": json.dumps(raw, ensure_ascii=False)},
                 {"role": "user", "content": "Popraw: " + "; ".join(found)}]
         raise AIError(f"odpowiedź AI łamie zasady po {ATTEMPTS} próbach")
 
@@ -1818,6 +1814,17 @@ class Conversation:
         # (AP waits for this answer a moment; a few seconds at most)
         if record:
             self._record(record if isinstance(record, list) else [record])
+
+    @staticmethod
+    def _bare_question(answer: dict) -> bool:
+        """Only a question: no answers and no other proposal of any kind."""
+        return (not any(o.strip() for o in answer["opcje"]) and not answer.get("podsumowanie")
+                and not answer.get("o_osobe")
+                and not any(str(v).strip() for v in (answer.get("gra") or {}).values())
+                and not (answer.get("wiersz") or {}).get("tekst", "").strip()
+                and not (answer.get("przekaz") or {}).get("tresc", "").strip()
+                and not (answer.get("szukaj") or {}).get("zapytanie", "").strip()
+                and not (answer.get("skill") or {}).get("name", "").strip())
 
     @staticmethod
     def _yes_no_question(steps: list[dict]) -> bool:
