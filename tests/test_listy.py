@@ -394,8 +394,8 @@ class TopicsTest(unittest.TestCase):
         for n in range(5):
             view = choose(session, INNE_PROPOZYCJE)
             # The second time in a row yes/no questions are asked for (#201); the AI giving
-            # answers anyway - asked for again
-            self.assertIn(LETTER_OTHER if n == 0 else YES_NO_START, told(client))
+            # answers anyway - a plain Inne next time, then yes/no again (never YES_NO_START over and over)
+            self.assertIn(YES_NO_START if n % 2 else LETTER_OTHER, told(client))
             self.assertEqual(view["status"], PYTANIE)
 
     def test_other_proposals_list_what_was_rejected(self):

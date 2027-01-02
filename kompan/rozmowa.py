@@ -191,8 +191,7 @@ FIXED = [BLISKO, INNE_PROPOZYCJE, ZMIEN_TEMAT]
 # "Inne propozycje" the second time in a row on one question (ablelab-plany #201): no more
 # guessing - yes/no questions narrow it down. The AI leaves "opcje" empty, the code gives
 # Tak / Nie / Nie wiem and says YES_NO_INTRO before the first question
-YES_NO_INTRO = ("Spróbujmy inaczej. Zadam Ci kilka pytań, na które odpowiesz tak albo nie. "
-                "Razem znajdziemy, o co chodzi.")
+YES_NO_INTRO = "Spróbujmy inaczej: pytania tak albo nie."
 DONT_KNOW = "Nie wiem"
 YES_NO_START = ("Inne propozycje drugi raz z rzędu: żadna propozycja nie pasuje. Nie zgaduj dalej. Zadaj jedno "
                 "pytanie, na które da się odpowiedzieć tak albo nie, o rodzaj sprawy, nie o wariant tych samych "
@@ -1506,9 +1505,15 @@ class Conversation:
         for attempt in range(1, ATTEMPTS + 1):
             answer = self._ask_ai(messages, cancelled)
             # A yes/no question: no answers from the AI - the code gives them (#201)
-            asked_yes_no = yes_no and not answer.get("podsumowanie") and not any(o.strip() for o in answer["opcje"])
+            # Only a plain question: an idea (gra), a poem, a message or a summary keeps its own form
+            asked_yes_no = (yes_no and not answer.get("podsumowanie") and not any(o.strip() for o in answer["opcje"])
+                            and not any(str(v).strip() for v in (answer.get("gra") or {}).values()) and not (answer.get("wiersz") or {}).get("tekst", "").strip()
+                            and not (answer.get("przekaz") or {}).get("tresc", "").strip())
             if asked_yes_no:
-                answer = {**answer, "opcje": [YES, NO, DONT_KNOW]}
+                # The intro before the first one is part of the text: checked for length with it
+                text = answer["wypowiedz"].strip()
+                answer = {**answer, "opcje": [YES, NO, DONT_KNOW],
+                          "wypowiedz": f"{YES_NO_INTRO} {text}" if first_yes_no else text}
             search = self.kompan.search_on()
             listed = bool(self.kompan.list_people())
             found = self._problems(answer, search, listed)
@@ -1524,8 +1529,7 @@ class Conversation:
                     # proposal goes, the answer stays
                     self.log.write("szukanie_pominiete", zapytanie=lookup["zapytanie"], powod=word)
                     lookup = dict(NO_SEARCH)
-                text = answer["wypowiedz"].strip()
-                return {"wypowiedz": f"{YES_NO_INTRO} {text}" if asked_yes_no and first_yes_no else text,
+                return {"wypowiedz": answer["wypowiedz"].strip(),
                         "opcje": [] if summing_up else [o.strip() for o in answer["opcje"]],
                         "tytul_rozmowy": answer["tytul_rozmowy"].strip(),
                         "zapamietaj": [{"tekst": n["tekst"].strip(), "skad": n["skad"]}
@@ -1783,13 +1787,14 @@ class Conversation:
                         message = LETTER_OTHER
                     else:
                         message = chosen if chosen in FIXED else CHOICE + chosen
-                    self.steps[-1]["inne"] = chosen == INNE_PROPOZYCJE
+                    self.steps[-1]["inne"] = chosen == INNE_PROPOZYCJE and not last.get("podsumowanie")
                     self.steps[-1]["tak_nie"] = yes_no
                     lookup = last.get("szukaj") or NO_SEARCH
                     if lookup["zapytanie"] and number == len(last["opcje"]) + 1:
                         # The search runs with the AI work, its result goes with this choice
                         self.steps[-1]["szukanie"] = {"zapytanie": lookup["zapytanie"], "wynik": None}
-                    elif number <= len(last["opcje"]) and (mail := self._mail_asked(chosen, last["wypowiedz"])):
+                    elif (number <= len(last["opcje"]) and not asked_yes_no
+                          and (mail := self._mail_asked(chosen, last["wypowiedz"]))):
                         self._open_mail(mail, message)
                         record, sending = self._text(), []  # usually there since the mail came
                     if not mail:
@@ -1819,8 +1824,10 @@ class Conversation:
 
     @staticmethod
     def _other_again(steps: list[dict]) -> bool:
-        """The question now came after "Inne propozycje": pressed again, the second time in a row."""
-        return len(steps) >= 2 and bool(steps[-2].get("inne"))
+        """The question now came after "Inne propozycje": pressed again, the second time in a row.
+        Not when that one already asked for yes/no questions and the AI did not ask them: then
+        a plain Inne propozycje again (never YES_NO_START over and over)."""
+        return len(steps) >= 2 and bool(steps[-2].get("inne")) and not steps[-2].get("tak_nie")
 
     def _summary_answer(self, chosen: str) -> str:
         """Tak / Nie / Popraw under a summed up letter, as the AI hears it."""

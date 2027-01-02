@@ -183,6 +183,15 @@ class YesNoTest(unittest.TestCase):
         self.assertIn(YES_NO_OTHER, last_told(client))
         self.assertEqual((view["tekst"], texts(view["opcje"])), (self.ASK2["wypowiedz"], [YES, NO, DONT_KNOW]))
 
+    def test_yes_no_asked_but_not_given_then_a_plain_other(self):
+        kompan, client = make(A3, A3, A3, A3)
+        conversation = kompan.new()
+        press(conversation, INNE_PROPOZYCJE)
+        press(conversation, INNE_PROPOZYCJE)  # yes/no asked for, the AI gives answers anyway
+        self.assertIn(YES_NO_START, last_told(client))
+        press(conversation, INNE_PROPOZYCJE)
+        self.assertNotIn(YES_NO_START, last_told(client))  # not over and over
+
     def test_back_decides_again(self):
         kompan, client = make(A3, A3, self.ASK, A1)
         conversation = kompan.new()
