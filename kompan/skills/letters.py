@@ -291,14 +291,14 @@ class LetterSession(Conversation):
                 or not set(self.setup["people"]) <= set(self._reply_people())):
             return []
         replied = (message.get("odpowiedz_na") or {}).get("tresc", "")
-        saved = self.kompan.poems.all()
-        if replied.startswith(POEM_LETTER.split("„")[0]) or any(
-                poem["tekst"].strip() and poem["tekst"].strip() in replied for poem in saved):
-            return []  # the user's message answered already carried a poem (Listy or WYŚLIJ KOMUŚ): a thank-you
+        if replied.startswith(POEM_LETTER.split("„")[0]):
+            return []  # the user's message answered was a poem sent here: a thank-you
+        # A thank-you for a poem sent otherwise (WYŚLIJ KOMUŚ) may still get the offer - one
+        # press of "Nie, napiszę list" (accepted, PR #75)
         if not ABOUT_POEM.search(message["tresc"] + " " + replied):
             return []
         since = datetime.now(timezone.utc) - timedelta(days=RECENT_POEM_DAYS)
-        recent = [poem for poem in saved if _saved_since(poem, since)]
+        recent = [poem for poem in self.kompan.poems.all() if _saved_since(poem, since)]
         recent.sort(key=lambda poem: poem.get("zmieniono") or poem.get("utworzono") or "", reverse=True)
         return recent[:RECENT_POEMS_MAX]
 
@@ -315,7 +315,10 @@ class LetterSession(Conversation):
 
     def _offered_poems(self) -> list[tuple[str, dict]]:
         """(button, poem) of the stage "poem" still there (one removed meanwhile is left out)."""
-        pairs = zip(self.setup.get("poem_buttons", []), self.setup.get("poems", []))
+        ids = self.setup.get("poems", [])
+        buttons = self.setup.get("poem_buttons") or self._poem_buttons(  # a session saved before the labels
+            [self.kompan.poems.get(pid) or {"tytul": ""} for pid in ids])
+        pairs = zip(buttons, ids)
         return [(button, poem) for button, poem in ((b, self.kompan.poems.get(pid)) for b, pid in pairs) if poem]
 
     def _poem_screen(self) -> tuple[str, list[str]]:
@@ -424,7 +427,7 @@ class LetterSession(Conversation):
             buttons = dict(poems)
             if chosen == SEND_POEM and len(poems) == 1:
                 self._send_poem(poems[0][1])
-            elif chosen != JUST_LETTER and chosen in buttons and len(poems) > 1:
+            elif chosen != JUST_LETTER and chosen in buttons:
                 self._send_poem(buttons[chosen])
             else:  # Nie, napiszę list (or the poems are gone): the reply with the AI
                 self._start_ai()

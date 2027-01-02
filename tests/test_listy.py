@@ -435,11 +435,6 @@ class ReplyAboutPoemTest(unittest.TestCase):
                                          ours="Przesyłam wiersz „Jesień”.\n\nJesień jest piękna.")
         self.assertEqual(view["status"], PYTANIE)  # the user's own message carried the poem: the AI at once
 
-    def test_a_thank_you_naming_the_poem_offers_no_poem(self):
-        _, _, _, _, _, view = self.reply(DETAILS, poems=["Jesień"], body="Dziękuję za wiersz, piękny!",
-                                         ours="Jesień jest piękna.\nNaprawdę.")  # sent by WYŚLIJ KOMUŚ: the bare poem
-        self.assertEqual(view["status"], PYTANIE)
-
     def test_a_poem_removed_meanwhile_shifts_no_button(self):
         kompan, _, _, session, _, view = self.reply(poems=[("Zima", "Pierwsza zima."), ("Zima", "Druga zima."), "Lato"])
         ids = dict(zip(session.setup["poem_buttons"], session.setup["poems"]))
