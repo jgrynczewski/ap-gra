@@ -361,8 +361,9 @@ class ReplyAboutPoemTest(unittest.TestCase):
               ours="Piszę ostatnio wiersze. Chcesz przeczytać mój nowy wiersz?"):
         """The user's mail, Mama's reply to it; poems saved (the last one newest); ODPOWIEDZ, Tak."""
         kompan, client, mailbox = setup(*answers)
-        for title in poems:
-            kompan.poems.save(title, f"{title} jest piękna.\nNaprawdę.", title)
+        for poem in poems:
+            title, text = poem if isinstance(poem, tuple) else (poem, f"{poem} jest piękna.\nNaprawdę.")
+            kompan.poems.save(title, text, text)
         mama = {"imie": "Mama", "email": "mama@example.com"}
         kompan.correspondence.sent(mama, "Wiersze", ours, "<ours@kompan>", "Wiersze")
         message = kompan.correspondence.receive(mail(subject="Re: Wiersze", body=body, reply_to="<ours@kompan>"))
@@ -420,6 +421,19 @@ class ReplyAboutPoemTest(unittest.TestCase):
         view = choose(session, DONT_SEND)
         self.assertEqual((view["status"], view["tekst"]), (END, NOT_SENT_END))
         self.assertEqual(mailbox.mails, [])
+
+    def test_the_same_title_twice_sends_the_chosen_one(self):
+        kompan, _, _, session, _, view = self.reply(poems=[("Zima", "Pierwsza zima."), ("Zima", "Druga zima.")])
+        self.assertEqual(texts(view["opcje"]), ["Zima", "Zima (2)", JUST_LETTER])
+        first, second = (kompan.poems.get(pid)["tekst"] for pid in session.setup["poems"])
+        view = choose(session, "Zima (2)")
+        self.assertIn(second, view["tekst"])  # the second button, not the first poem of that title
+        self.assertNotIn(first, view["tekst"])
+
+    def test_a_thank_you_for_a_sent_poem_offers_no_poem(self):
+        _, _, _, _, _, view = self.reply(DETAILS, poems=["Jesień"], body="Dziękuję, piękny!",
+                                         ours="Przesyłam wiersz „Jesień”.\n\nJesień jest piękna.")
+        self.assertEqual(view["status"], PYTANIE)  # the user's own message carried the poem: the AI at once
 
     def test_an_old_poem_is_not_offered(self):
         kompan, client, mailbox = setup(DETAILS)

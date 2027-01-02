@@ -23,7 +23,7 @@ from typing import Callable
 from kreator.ai import AI
 from kreator.wspolne import new_id
 
-from ..poczta import CLOSED, writer
+from ..poczta import CLOSED, FROM, writer
 from ..skrzynka import LETTER_BUTTON
 from ..rozmowa import (ANYONE_ELSE, EVERYBODY, LETTER_GO_ON, LETTER_LATER, LETTER_OTHER, MAX_OPTIONS, MIN_OPTIONS,
                        MORE_PEOPLE, NEXT, NO_SKILL, PARTLY_ANSWERED, PEOPLE_OPTIONS, QUESTIONS_LEFT, SUMMARY_ANSWERS,
@@ -282,16 +282,33 @@ class LetterSession(Conversation):
             self._stage("what")
 
     def _poems_to_offer(self) -> list[dict]:
-        """A reply (not the next letter of a reply in parts) about a poem: the poems saved
-        lately, the newest first; [] - nothing to offer."""
+        """A reply (not the next letter of a reply in parts, not NAPISZ DALEJ on one's own
+        message) to the people of the mail, about a poem: the poems saved or fixed lately,
+        the newest first; [] - nothing to offer."""
         message = self.kompan.correspondence.get(self.setup.get("message", ""))
-        if not message or self.setup.get("go_on") or not self.reply_to:
+        if (not message or message.get("kierunek") != FROM or self.setup.get("go_on") or not self.reply_to
+                or not set(self.setup["people"]) <= set(self._reply_people())):
             return []
-        said = message["tresc"] + " " + (message.get("odpowiedz_na") or {}).get("tresc", "")
-        if not ABOUT_POEM.search(said):
+        replied = (message.get("odpowiedz_na") or {}).get("tresc", "")
+        if replied.startswith(POEM_LETTER.split("„")[0]):
+            replied = ""  # the user's own message already carried a poem: a thank-you is no request
+        if not ABOUT_POEM.search(message["tresc"] + " " + replied):
             return []
         since = datetime.now(timezone.utc) - timedelta(days=RECENT_POEM_DAYS)
-        return [poem for poem in self.kompan.poems.all() if _saved_since(poem, since)][:RECENT_POEMS_MAX]
+        recent = [poem for poem in self.kompan.poems.all() if _saved_since(poem, since)]
+        recent.sort(key=lambda poem: poem.get("zmieniono") or poem.get("utworzono") or "", reverse=True)
+        return recent[:RECENT_POEMS_MAX]
+
+    @staticmethod
+    def _poem_buttons(poems: list[dict]) -> list[str]:
+        """The titles as buttons; the same title twice gets its number ("Zima", "Zima (2)")."""
+        buttons: list[str] = []
+        for poem in poems:
+            title, n = poem["tytul"], 1
+            while (title if n == 1 else f"{title} ({n})") in buttons:
+                n += 1
+            buttons.append(title if n == 1 else f"{title} ({n})")
+        return buttons
 
     def _offered_poems(self) -> list[dict]:
         """The poems of the stage "poem" still there (one removed meanwhile is left out)."""
@@ -301,7 +318,7 @@ class LetterSession(Conversation):
         poems, who = self._offered_poems(), ", ".join(self.setup["people"])
         if len(poems) == 1:
             return POEM_ONE_ASK.format(tytul=poems[0]["tytul"], osoba=who), [SEND_POEM, JUST_LETTER]
-        return POEM_WHICH_ASK.format(osoba=who), [poem["tytul"] for poem in poems] + [JUST_LETTER]
+        return POEM_WHICH_ASK.format(osoba=who), self._poem_buttons(poems) + [JUST_LETTER]
 
     def _send_poem(self, poem: dict) -> None:
         """The poem chosen: a short letter with it, to confirm and send as a reply in the topic.
@@ -400,7 +417,7 @@ class LetterSession(Conversation):
                     self._what()
         elif stage == "poem":
             poems = self._offered_poems()
-            titles = [poem["tytul"] for poem in poems]
+            titles = self._poem_buttons(poems)
             if chosen == SEND_POEM and len(poems) == 1:
                 self._send_poem(poems[0])
             elif chosen != JUST_LETTER and chosen in titles and len(poems) > 1:
