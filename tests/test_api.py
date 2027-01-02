@@ -329,13 +329,24 @@ class StudioPackageTest(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertIn("error", response.json())
 
-    def test_a_corrupt_recording_is_also_told(self):
-        """Not only ValueError: a broken WAV header (wave.Error) is a 422 too, not a bare 500."""
-        directory = add_user_game("wieza")
-        (directory / "audio" / f"{voice.key('Wejdź')}.wav").write_bytes(b"RIFF\x00\x00")
-        response = self.client.get("/v1/gry/wieza/studio")
+    def test_any_other_build_error_is_told_too(self):
+        """Not only ValueError (e.g. wave.Error, RuntimeError from lameenc): a 422 with a plain reason, not a bare 500."""
+        from unittest import mock
+
+        add_user_game("wieza")
+        with mock.patch("tools.web.build", side_effect=RuntimeError("lame: bad input")):
+            response = self.client.get("/v1/gry/wieza/studio")
         self.assertEqual(response.status_code, 422)
-        self.assertIn("error", response.json())
+        self.assertNotIn("lame", response.json()["error"])
+
+    def test_a_missing_library_is_a_server_error(self):
+        """lameenc / PIL missing is not the game's fault: it is not passed off as a broken game."""
+        from unittest import mock
+
+        add_user_game("wieza")
+        with mock.patch("tools.web.build", side_effect=ModuleNotFoundError("No module named 'lameenc'")):
+            with self.assertRaises(ModuleNotFoundError):
+                self.client.get("/v1/gry/wieza/studio")
 
 
 if __name__ == "__main__":
