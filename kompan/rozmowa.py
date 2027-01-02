@@ -1504,12 +1504,19 @@ class Conversation:
             yes_no, first_yes_no = bool(step.get("tak_nie")), YES_NO_START in (step.get("wybor") or "")
         for attempt in range(1, ATTEMPTS + 1):
             raw = answer = self._ask_ai(messages, cancelled)
-            # A yes/no question (#201): only a bare question - no answers and nothing else
-            # proposed (an idea, a poem, a message, a summary, a search, a skill, "Ktoś z mojej
-            # listy" keep their own form); the code gives Tak / Nie / Nie wiem
+            # A yes/no question (#201): a question with no answers (an idea, a poem, a message
+            # or a summary keep their own form) gets Tak / Nie / Nie wiem and nothing beside them:
+            # a search, "Ktoś z mojej listy" or a skill offer is dropped (logged) - accepted, PR #76
             asked_yes_no = yes_no and self._bare_question(answer)
             if asked_yes_no:
-                answer = {**answer, "opcje": [YES, NO, DONT_KNOW]}
+                dropped = [key for key, there in (
+                    ("szukaj", (answer.get("szukaj") or {}).get("zapytanie", "").strip()),
+                    ("o_osobe", answer.get("o_osobe")),
+                    ("skill", (answer.get("skill") or {}).get("name", "").strip())) if there]
+                if dropped:
+                    self.log.write("tak_nie_bez_dodatkow", pominiete=dropped)
+                answer = {**answer, "opcje": [YES, NO, DONT_KNOW], "szukaj": dict(NO_SEARCH),
+                          "o_osobe": False, "skill": dict(NO_SKILL)}
             search = self.kompan.search_on()
             listed = bool(self.kompan.list_people())
             found = self._problems(answer, search, listed)
@@ -1817,14 +1824,11 @@ class Conversation:
 
     @staticmethod
     def _bare_question(answer: dict) -> bool:
-        """Only a question: no answers and no other proposal of any kind."""
+        """A question with no answers, not an idea, a poem, a message or a summary."""
         return (not any(o.strip() for o in answer["opcje"]) and not answer.get("podsumowanie")
-                and not answer.get("o_osobe")
                 and not any(str(v).strip() for v in (answer.get("gra") or {}).values())
                 and not (answer.get("wiersz") or {}).get("tekst", "").strip()
-                and not (answer.get("przekaz") or {}).get("tresc", "").strip()
-                and not (answer.get("szukaj") or {}).get("zapytanie", "").strip()
-                and not (answer.get("skill") or {}).get("name", "").strip())
+                and not (answer.get("przekaz") or {}).get("tresc", "").strip())
 
     @staticmethod
     def _yes_no_question(steps: list[dict]) -> bool:

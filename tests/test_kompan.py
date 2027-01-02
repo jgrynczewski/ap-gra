@@ -192,6 +192,14 @@ class YesNoTest(unittest.TestCase):
         press(conversation, INNE_PROPOZYCJE)
         self.assertNotIn(YES_NO_START, last_told(client))  # not over and over
 
+    def test_a_yes_no_question_gets_nothing_beside_its_answers(self):
+        ask = {**self.ASK, "o_osobe": True}
+        kompan, client = make(A3, A3, ask)
+        conversation = kompan.new()
+        press(conversation, INNE_PROPOZYCJE)
+        view = press(conversation, INNE_PROPOZYCJE)
+        self.assertEqual(texts(view["opcje"]), [YES, NO, DONT_KNOW])
+
     def test_back_decides_again(self):
         kompan, client = make(A3, A3, self.ASK, A1)
         conversation = kompan.new()
