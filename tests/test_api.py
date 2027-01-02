@@ -345,8 +345,8 @@ class StudioPackageTest(unittest.TestCase):
 
         add_user_game("wieza")
         with mock.patch("tools.web.build", side_effect=ModuleNotFoundError("No module named 'lameenc'")):
-            with self.assertRaises(ModuleNotFoundError):
-                self.client.get("/v1/gry/wieza/studio")
+            response = self.client.get("/v1/gry/wieza/studio")
+        self.assertEqual(response.status_code, 500)  # the request log middleware answers a plain 500
 
 
 if __name__ == "__main__":
