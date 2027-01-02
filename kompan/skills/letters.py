@@ -275,7 +275,8 @@ class LetterSession(Conversation):
                 self.setup["topic"] = REPLY_TOPIC
                 poems = self._poems_to_offer()
                 if poems:
-                    self._stage("poem", poems=[poem["id"] for poem in poems])
+                    # The buttons are fixed here: a poem removed meanwhile never shifts the others' labels
+                    self._stage("poem", poems=[poem["id"] for poem in poems], poem_buttons=self._poem_buttons(poems))
                 else:
                     self._start_ai()
         else:
@@ -290,12 +291,14 @@ class LetterSession(Conversation):
                 or not set(self.setup["people"]) <= set(self._reply_people())):
             return []
         replied = (message.get("odpowiedz_na") or {}).get("tresc", "")
-        if replied.startswith(POEM_LETTER.split("„")[0]):
-            replied = ""  # the user's own message already carried a poem: a thank-you is no request
+        saved = self.kompan.poems.all()
+        if replied.startswith(POEM_LETTER.split("„")[0]) or any(
+                poem["tekst"].strip() and poem["tekst"].strip() in replied for poem in saved):
+            return []  # the user's message answered already carried a poem (Listy or WYŚLIJ KOMUŚ): a thank-you
         if not ABOUT_POEM.search(message["tresc"] + " " + replied):
             return []
         since = datetime.now(timezone.utc) - timedelta(days=RECENT_POEM_DAYS)
-        recent = [poem for poem in self.kompan.poems.all() if _saved_since(poem, since)]
+        recent = [poem for poem in saved if _saved_since(poem, since)]
         recent.sort(key=lambda poem: poem.get("zmieniono") or poem.get("utworzono") or "", reverse=True)
         return recent[:RECENT_POEMS_MAX]
 
@@ -310,15 +313,16 @@ class LetterSession(Conversation):
             buttons.append(title if n == 1 else f"{title} ({n})")
         return buttons
 
-    def _offered_poems(self) -> list[dict]:
-        """The poems of the stage "poem" still there (one removed meanwhile is left out)."""
-        return [poem for poem in (self.kompan.poems.get(pid) for pid in self.setup.get("poems", [])) if poem]
+    def _offered_poems(self) -> list[tuple[str, dict]]:
+        """(button, poem) of the stage "poem" still there (one removed meanwhile is left out)."""
+        pairs = zip(self.setup.get("poem_buttons", []), self.setup.get("poems", []))
+        return [(button, poem) for button, poem in ((b, self.kompan.poems.get(pid)) for b, pid in pairs) if poem]
 
     def _poem_screen(self) -> tuple[str, list[str]]:
         poems, who = self._offered_poems(), ", ".join(self.setup["people"])
         if len(poems) == 1:
-            return POEM_ONE_ASK.format(tytul=poems[0]["tytul"], osoba=who), [SEND_POEM, JUST_LETTER]
-        return POEM_WHICH_ASK.format(osoba=who), self._poem_buttons(poems) + [JUST_LETTER]
+            return POEM_ONE_ASK.format(tytul=poems[0][1]["tytul"], osoba=who), [SEND_POEM, JUST_LETTER]
+        return POEM_WHICH_ASK.format(osoba=who), [button for button, _ in poems] + [JUST_LETTER]
 
     def _send_poem(self, poem: dict) -> None:
         """The poem chosen: a short letter with it, to confirm and send as a reply in the topic.
@@ -417,11 +421,11 @@ class LetterSession(Conversation):
                     self._what()
         elif stage == "poem":
             poems = self._offered_poems()
-            titles = self._poem_buttons(poems)
+            buttons = dict(poems)
             if chosen == SEND_POEM and len(poems) == 1:
-                self._send_poem(poems[0])
-            elif chosen != JUST_LETTER and chosen in titles and len(poems) > 1:
-                self._send_poem(poems[titles.index(chosen)])
+                self._send_poem(poems[0][1])
+            elif chosen != JUST_LETTER and chosen in buttons and len(poems) > 1:
+                self._send_poem(buttons[chosen])
             else:  # Nie, napiszę list (or the poems are gone): the reply with the AI
                 self._start_ai()
         elif stage == "what_confirm":
