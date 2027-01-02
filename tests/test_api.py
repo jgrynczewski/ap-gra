@@ -284,5 +284,51 @@ class UserGamesTest(unittest.TestCase):
             self.assertEqual(self.client.get(url).status_code, 404, url)
 
 
+@unittest.skipIf(TestClient is None, "brak fastapi / httpx (requirements-dev.txt)")
+class StudioPackageTest(unittest.TestCase):
+    """GET /v1/gry/<id>/studio: the web version of a user game as a zip (ablelab-plany#116)."""
+
+    def setUp(self):
+        self.client = TestClient(app)
+        self.addCleanup(shutil.rmtree, DATA / "gry", ignore_errors=True)
+
+    def test_zip_holds_only_the_web_version(self):
+        import io
+        import json
+        import zipfile
+
+        from tests.test_web import user_game
+        user_game(DATA / "gry")  # dane/gry/g1 with the conversation and drawing code
+        response = self.client.get("/v1/gry/g1/studio")
+        self.assertEqual((response.status_code, response.headers["content-type"]), (200, "application/zip"))
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            names = set(archive.namelist())
+            data = json.loads(archive.read("gra.json"))
+        self.assertTrue({"gra.json", "animacja.webp", "kafelek.webp"} <= names, names)
+        self.assertTrue(all(n in {"gra.json", "animacja.webp", "kafelek.webp"} or
+                            (n.startswith("audio/") and n.endswith(".mp3")) for n in names), names)
+        self.assertEqual(data["title"], "Latarnia")
+        self.assertTrue(set(data["audio"].values()) <= names)
+
+    def test_only_user_games(self):
+        add_user_game("zepsuta", "bez tytułu")
+        for url in ("/v1/gry/sala_pod_zegarem/studio", "/v1/gry/nie_ma/studio", "/v1/gry/zepsuta/studio",
+                    "/v1/gry/..%2F..%2Fetc/studio"):
+            self.assertEqual(self.client.get(url).status_code, 404, url)
+
+    def test_a_game_that_cannot_be_built(self):
+        import wave
+
+        directory = add_user_game("wieza")
+        with wave.open(str(directory / "audio" / f"{voice.key('Wejdź')}.wav"), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(1)  # 8-bit: tools/web.py takes only 16-bit recordings
+            wav.setframerate(22050)
+            wav.writeframes(b"\x80" * 100)
+        response = self.client.get("/v1/gry/wieza/studio")
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("error", response.json())
+
+
 if __name__ == "__main__":
     unittest.main()
