@@ -234,8 +234,8 @@ def user_game_for_studio(game: str) -> Response:
         out = Path(tmp) / "web"
         try:
             web.build(USER_GAMES / game, out)
-        except (OSError, ValueError, ScenarioError) as error:
-            log.warning("nie zbudowano paczki gry %s: %s", game, error)
+        except Exception as error:  # noqa: BLE001 - any broken file (wave, PIL, lameenc, gra.json) is a 422, not a 500
+            log.warning("nie zbudowano paczki gry %s: %s: %s", game, type(error).__name__, error)
             return JSONResponse({"error": f"Nie udało się przygotować gry: {error}"}, status_code=422)
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
